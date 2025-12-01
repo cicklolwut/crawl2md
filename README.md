@@ -157,7 +157,7 @@ Run checks:
 - `make format` - Format code with Black
 - `make lint` - Lint with Ruff
 - `make typecheck` - Type check with mypy
-- `make test` - Run tests with pytest
+- `make test` - Run tests with pytest (tests are in `tests/`)
 - `make check` - Run all checks (format check, lint, typecheck)
 
 ## Requirements
