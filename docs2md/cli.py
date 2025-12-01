@@ -1,0 +1,174 @@
+"""
+Command-line interface for docs2md.
+
+Provides the main entry point and argument parsing for the docs2md tool.
+"""
+
+import argparse
+import sys
+from typing import List, Optional
+
+from . import __version__
+from .config import resolve_config
+from .crawler import DocsCrawler
+
+
+def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
+    """
+    Parse command-line arguments.
+
+    Args:
+        args: Command-line arguments to parse. If None, uses sys.argv[1:].
+
+    Returns:
+        Parsed arguments namespace.
+    """
+    parser = argparse.ArgumentParser(
+        prog="docs2md",
+        description="Crawl documentation websites and convert to Markdown files.",
+        epilog="For more information, see the man page: man docs2md",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+    parser.add_argument(
+        "-s", "--start",
+        metavar="URL",
+        dest="start_url",
+        help="Starting URL to crawl (required unless set via config/env)",
+    )
+
+    parser.add_argument(
+        "-b", "--base",
+        metavar="BASE_URL",
+        dest="base_url",
+        help="Base URL to constrain crawling. If omitted, derived from --start.",
+    )
+
+    parser.add_argument(
+        "-o", "--output",
+        metavar="DIR",
+        help="Output directory for Markdown files (default: docs-md)",
+    )
+
+    parser.add_argument(
+        "-t", "--tags",
+        metavar="TAG",
+        nargs="+",
+        help="Tags to include in YAML frontmatter",
+    )
+
+    parser.add_argument(
+        "-p", "--restrict-prefix",
+        metavar="PREFIX",
+        dest="restrict_prefix",
+        help="Only crawl URLs whose path starts with this prefix (e.g., /tutorial)",
+    )
+
+    parser.add_argument(
+        "-d", "--delay",
+        metavar="SECONDS",
+        type=float,
+        help="Delay between HTTP requests (default: 0.3)",
+    )
+
+    parser.add_argument(
+        "-m", "--max-pages",
+        metavar="N",
+        dest="max_pages",
+        type=int,
+        help="Maximum number of pages to process",
+    )
+
+    parser.add_argument(
+        "--no-frontmatter",
+        dest="no_frontmatter",
+        action="store_true",
+        default=None,
+        help="Disable YAML frontmatter in output files",
+    )
+
+    parser.add_argument(
+        "--user-agent",
+        metavar="STRING",
+        dest="user_agent",
+        help="Custom User-Agent header for HTTP requests",
+    )
+
+    parser.add_argument(
+        "-v", "--verbose",
+        action="store_true",
+        default=None,
+        help="Enable verbose logging to stderr",
+    )
+
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"docs2md {__version__}",
+    )
+
+    return parser.parse_args(args)
+
+
+def main(args: Optional[List[str]] = None) -> int:
+    """
+    Main entry point for the docs2md CLI.
+
+    Args:
+        args: Command-line arguments. If None, uses sys.argv[1:].
+
+    Returns:
+        Exit code (0 for success, 1 for error).
+    """
+    parsed = parse_args(args)
+
+    # Convert parsed args to dict for config resolution
+    cli_args = {
+        "start_url": parsed.start_url,
+        "base_url": parsed.base_url,
+        "output": parsed.output,
+        "tags": parsed.tags if parsed.tags else [],
+        "restrict_prefix": parsed.restrict_prefix,
+        "delay": parsed.delay,
+        "max_pages": parsed.max_pages,
+        "no_frontmatter": parsed.no_frontmatter,
+        "user_agent": parsed.user_agent,
+        "verbose": parsed.verbose,
+    }
+
+    # Resolve final configuration
+    config = resolve_config(cli_args)
+
+    # Validate required arguments
+    if not config.start_url:
+        print(
+            "Error: Starting URL is required. "
+            "Provide via --start, DOCS2MD_START_URL, or config file.",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        crawler = DocsCrawler(config)
+        pages = crawler.crawl()
+
+        if pages == 0:
+            print("Warning: No pages were processed.", file=sys.stderr)
+            return 1
+
+        return 0
+
+    except KeyboardInterrupt:
+        print("\nCrawl interrupted by user.", file=sys.stderr)
+        return 130
+
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        if config.verbose:
+            import traceback
+            traceback.print_exc()
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,253 @@
+.\" docs2md man page
+.\" Generated for docs2md version 0.1.0
+.TH DOCS2MD 1 "December 2025" "docs2md 0.1.0" "User Commands"
+.SH NAME
+docs2md \- crawl documentation websites and convert to Markdown
+.SH SYNOPSIS
+.B docs2md
+.RB [ \-s | \-\-start
+.IR URL ]
+.RB [ \-b | \-\-base
+.IR BASE_URL ]
+.RB [ \-o | \-\-output
+.IR DIR ]
+.RB [ \-t | \-\-tags
+.IR TAG ...]
+.RB [ \-p | \-\-restrict\-prefix
+.IR PREFIX ]
+.RB [ \-d | \-\-delay
+.IR SECONDS ]
+.RB [ \-m | \-\-max\-pages
+.IR N ]
+.RB [ \-\-no\-frontmatter ]
+.RB [ \-\-user\-agent
+.IR STRING ]
+.RB [ \-v | \-\-verbose ]
+.RB [ \-\-version ]
+.SH DESCRIPTION
+.B docs2md
+is a command-line tool that crawls documentation websites, extracts the main
+content from each page, converts it to Markdown format, and saves the results
+to a local directory structure that mirrors the website's URL paths.
+.PP
+The tool uses breadth-first search (BFS) to discover and follow internal links,
+respecting configurable constraints like path prefixes and request delays.
+Each page is saved as a Markdown file with optional Obsidian-compatible YAML
+frontmatter containing metadata like title, source URL, and tags.
+.SH OPTIONS
+.TP
+.BR \-s ", " \-\-start " " \fIURL\fR
+Starting URL to begin crawling. This option is required unless provided via
+environment variable or configuration file.
+.TP
+.BR \-b ", " \-\-base " " \fIBASE_URL\fR
+Base URL to constrain crawling. Only links matching this base URL's host will
+be followed. If omitted, the base URL is derived from the scheme and host of
+the starting URL.
+.TP
+.BR \-o ", " \-\-output " " \fIDIR\fR
+Output directory where Markdown files are written. The directory structure
+mirrors the URL paths of the crawled pages. Default: \fBdocs-md\fR
+.TP
+.BR \-t ", " \-\-tags " " \fITAG\fR " [" \fITAG\fR "...]"
+One or more tags to include in the YAML frontmatter of each generated Markdown
+file. Multiple tags can be specified.
+.TP
+.BR \-p ", " \-\-restrict\-prefix " " \fIPREFIX\fR
+Restrict crawling to URLs whose path starts with this prefix. For example,
+\fB\-p /tutorial\fR will only crawl pages under the /tutorial path. The prefix
+is normalized to start with a forward slash.
+.TP
+.BR \-d ", " \-\-delay " " \fISECONDS\fR
+Delay between HTTP requests in seconds. Use this to be respectful to the
+target server and avoid rate limiting. Default: \fB0.3\fR
+.TP
+.BR \-m ", " \-\-max\-pages " " \fIN\fR
+Maximum number of pages to process. The crawler will stop after processing
+this many pages. Useful for testing or limiting scope.
+.TP
+.B \-\-no\-frontmatter
+Disable YAML frontmatter in output files. When set, Markdown files contain
+only the converted content without any metadata header.
+.TP
+.BR \-\-user\-agent " " \fISTRING\fR
+Custom User-Agent header for HTTP requests. Default: \fBdocs2md/0.1.0
+(Documentation Crawler)\fR
+.TP
+.BR \-v ", " \-\-verbose
+Enable verbose logging to stderr. Shows additional information about skipped
+URLs, queued links, and processing details.
+.TP
+.B \-\-version
+Print the version number and exit.
+.SH CONFIGURATION
+.B docs2md
+supports configuration through multiple sources with the following precedence
+(highest to lowest):
+.IP 1. 4
+Command-line arguments
+.IP 2. 4
+Environment variables
+.IP 3. 4
+Configuration file
+.IP 4. 4
+Built-in defaults
+.SS Configuration File
+The configuration file is named \fBdocs2md.toml\fR and is searched in:
+.IP \(bu 4
+Current working directory
+.IP \(bu 4
+\fB$XDG_CONFIG_HOME/docs2md/docs2md.toml\fR
+.IP \(bu 4
+\fB$HOME/.config/docs2md/docs2md.toml\fR
+.PP
+Example configuration file:
+.PP
+.RS
+.nf
+[docs2md]
+start_url = "https://docs.example.com/"
+output = "my-docs"
+tags = ["docs", "reference"]
+delay = 0.5
+verbose = true
+.fi
+.RE
+.SS Environment Variables
+.TP
+.B DOCS2MD_START_URL
+Starting URL to crawl.
+.TP
+.B DOCS2MD_BASE_URL
+Base URL to constrain crawling.
+.TP
+.B DOCS2MD_OUTPUT
+Output directory.
+.TP
+.B DOCS2MD_TAGS
+Comma-separated list of tags.
+.TP
+.B DOCS2MD_RESTRICT_PREFIX
+URL path prefix restriction.
+.TP
+.B DOCS2MD_DELAY
+Request delay in seconds.
+.TP
+.B DOCS2MD_MAX_PAGES
+Maximum pages to process.
+.TP
+.B DOCS2MD_NO_FRONTMATTER
+Disable frontmatter (set to "1" or "true").
+.TP
+.B DOCS2MD_USER_AGENT
+Custom User-Agent string.
+.TP
+.B DOCS2MD_VERBOSE
+Enable verbose mode (set to "1" or "true").
+.SH EXAMPLES
+Crawl an entire documentation site:
+.PP
+.RS
+.nf
+docs2md -s https://docs.example.com/
+.fi
+.RE
+.PP
+Crawl only the tutorial section:
+.PP
+.RS
+.nf
+docs2md -s https://docs.example.com/tutorial/ -p /tutorial
+.fi
+.RE
+.PP
+Crawl with custom output directory and tags:
+.PP
+.RS
+.nf
+docs2md -s https://docs.example.com/ -o my-docs -t docs reference
+.fi
+.RE
+.PP
+Crawl with verbose output and slower delay:
+.PP
+.RS
+.nf
+docs2md -s https://docs.example.com/ -v -d 1.0
+.fi
+.RE
+.PP
+Crawl without frontmatter:
+.PP
+.RS
+.nf
+docs2md -s https://docs.example.com/ --no-frontmatter
+.fi
+.RE
+.PP
+Limit to first 10 pages (useful for testing):
+.PP
+.RS
+.nf
+docs2md -s https://docs.example.com/ -m 10 -v
+.fi
+.RE
+.SH OUTPUT FORMAT
+.SS Directory Structure
+URLs are mapped to local file paths as follows:
+.PP
+.RS
+.nf
+https://example.com/           -> docs-md/index.md
+https://example.com/intro/     -> docs-md/intro.md
+https://example.com/guide/     -> docs-md/guide/index.md
+https://example.com/guide/api/ -> docs-md/guide/api.md
+.fi
+.RE
+.SS YAML Frontmatter
+By default, each Markdown file begins with YAML frontmatter:
+.PP
+.RS
+.nf
+---
+title: "Page Title"
+source: https://example.com/page/
+created: 2025-12-01
+tags:
+  - docs
+  - tutorial
+---
+.fi
+.RE
+.PP
+The title is extracted from the HTML \fB<title>\fR tag, with any " | Site Name"
+suffix stripped. If no title is found, it is derived from the URL path.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Error occurred (no pages processed, configuration error, etc.).
+.TP
+.B 130
+Interrupted by user (Ctrl+C).
+.SH FILES
+.TP
+.I docs2md.toml
+Configuration file (searched in current directory and XDG config paths).
+.SH NOTES
+This tool is designed for static HTML documentation sites. JavaScript-heavy
+sites that require client-side rendering may not work correctly, as the tool
+does not use a headless browser.
+.PP
+The crawler respects the configured delay between requests to avoid
+overloading target servers. Please be considerate when crawling external sites.
+.SH SEE ALSO
+.BR curl (1),
+.BR wget (1),
+.BR pandoc (1)
+.SH AUTHORS
+docs2md contributors
+.SH BUGS
+Report bugs at: https://github.com/example/docs2md/issues
