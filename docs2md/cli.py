@@ -150,7 +150,11 @@ def main(args: Optional[List[str]] = None) -> int:
 
     try:
         crawler = DocsCrawler(config)
-        pages = crawler.crawl()
+        pages, start_url_success = crawler.crawl()
+
+        # If start URL failed to fetch, return error exit code
+        if not start_url_success:
+            return 1
 
         if pages == 0:
             print("Warning: No pages were processed.", file=sys.stderr)

@@ -98,7 +98,11 @@ def load_config_file(path: Optional[Path] = None) -> dict:
         with open(path, "rb") as f:
             data = tomllib.load(f)
         return data.get("docs2md", {})
+    except tomllib.TOMLDecodeError as e:
+        print(f"Warning: TOML syntax error in {path}: {e}", file=sys.stderr)
+        return {}
     except Exception:
+        # Other errors like permission denied - silently ignore
         return {}
 
 
@@ -147,13 +151,17 @@ def load_env_config() -> dict:
 
     if "DOCS2MD_DELAY" in os.environ:
         try:
-            config["delay"] = float(os.environ["DOCS2MD_DELAY"])
+            delay = float(os.environ["DOCS2MD_DELAY"])
+            if delay >= 0:
+                config["delay"] = delay
         except ValueError:
             pass
 
     if "DOCS2MD_MAX_PAGES" in os.environ:
         try:
-            config["max_pages"] = int(os.environ["DOCS2MD_MAX_PAGES"])
+            max_pages = int(os.environ["DOCS2MD_MAX_PAGES"])
+            if max_pages > 0:
+                config["max_pages"] = max_pages
         except ValueError:
             pass
 
@@ -188,7 +196,15 @@ def merge_configs(file_config: dict, env_config: dict, cli_config: dict) -> Conf
     # Apply file config first (lowest precedence after defaults)
     for key, value in file_config.items():
         if hasattr(config, key) and value is not None:
-            setattr(config, key, value)
+            # Validate numeric config values
+            if key == "delay" and isinstance(value, (int, float)):
+                if value >= 0:
+                    setattr(config, key, value)
+            elif key == "max_pages" and isinstance(value, int):
+                if value > 0:
+                    setattr(config, key, value)
+            else:
+                setattr(config, key, value)
 
     # Apply environment config (medium precedence)
     for key, value in env_config.items():

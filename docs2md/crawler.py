@@ -108,7 +108,7 @@ class DocsCrawler:
         Normalize a URL for consistent comparison and storage.
 
         - Removes fragment identifiers
-        - Ensures trailing slash for path-like URLs
+        - Preserves query parameters
 
         Args:
             url: URL to normalize.
@@ -121,13 +121,9 @@ class DocsCrawler:
 
         parsed = urlparse(url)
 
-        # Normalize path: ensure trailing slash for directories
-        path = parsed.path
-        if path and not path.endswith("/") and "." not in path.split("/")[-1]:
-            path = path + "/"
-
         # Reconstruct URL without fragment
-        normalized = f"{parsed.scheme}://{parsed.netloc}{path}"
+        # Don't try to guess if path is a file or directory - preserve as-is
+        normalized = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
         if parsed.query:
             normalized += f"?{parsed.query}"
 
@@ -199,6 +195,9 @@ class DocsCrawler:
 
         Returns:
             Path object for the output Markdown file.
+
+        Raises:
+            ValueError: If path traversal is detected.
         """
         parsed = urlparse(url)
         path = parsed.path
@@ -215,30 +214,40 @@ class DocsCrawler:
             # Root URL
             return self.output_dir / "index.md"
 
-        # Split into segments
+        # Split into segments and sanitize for path traversal
         segments = path.split("/")
+        # Filter out dangerous segments (., .., hidden files)
+        safe_segments = [s for s in segments if s and s not in ('.', '..') and not s.startswith('.')]
 
-        if len(segments) == 1:
+        # Verify we didn't lose all segments (suspicious)
+        if not safe_segments:
+            raise ValueError(f"Invalid path after sanitization: {url}")
+
+        if len(safe_segments) == 1:
             # Single segment: create as file
-            return self.output_dir / f"{segments[0]}.md"
-
-        # Multiple segments
-        # Check if last segment looks like a "directory" (ends with /)
-        # or a "file" (no trailing /)
-        original_path = parsed.path
-        if original_path.endswith("/"):
-            # Directory-like: last segment becomes index.md in that dir
-            # e.g., /tutorial/intro/ -> tutorial/intro/index.md
-            # But we want tutorial/intro.md instead per spec
-            # Actually re-reading spec: /tutorial/ -> tutorial/index.md
-            # /tutorial/intro/ -> tutorial/intro.md
-            # So only the base path gets index.md treatment
-            dir_path = self.output_dir / "/".join(segments[:-1])
-            return dir_path / f"{segments[-1]}.md"
+            output_path = self.output_dir / f"{safe_segments[0]}.md"
         else:
-            # No trailing slash, treat as file
-            dir_path = self.output_dir / "/".join(segments[:-1])
-            return dir_path / f"{segments[-1]}.md"
+            # Multiple segments
+            # Check if original path ended with slash
+            original_path = parsed.path
+            if original_path.endswith("/"):
+                dir_path = self.output_dir / "/".join(safe_segments[:-1])
+                output_path = dir_path / f"{safe_segments[-1]}.md"
+            else:
+                # No trailing slash, treat as file
+                dir_path = self.output_dir / "/".join(safe_segments[:-1])
+                output_path = dir_path / f"{safe_segments[-1]}.md"
+
+        # Security check: verify the final path is under output_dir
+        try:
+            resolved_output = output_path.resolve()
+            resolved_base = self.output_dir.resolve()
+            # Check if output path is relative to base (prevents traversal)
+            resolved_output.relative_to(resolved_base)
+        except (ValueError, RuntimeError):
+            raise ValueError(f"Path traversal detected: {url}")
+
+        return output_path
 
     def extract_main_html(self, soup: BeautifulSoup) -> BeautifulSoup:
         """
@@ -282,8 +291,8 @@ class DocsCrawler:
             main_element = soup
 
         # Create a copy to avoid modifying the original
-        from copy import copy
-        content = BeautifulSoup(str(main_element), "html.parser")
+        from copy import deepcopy
+        content = deepcopy(main_element)
 
         # Remove navigation and sidebar elements
         for tag in content.find_all(["nav", "header", "footer", "aside"]):
@@ -393,7 +402,7 @@ class DocsCrawler:
 
         return "\n".join(lines)
 
-    def fetch_and_save(self, url: str) -> List[str]:
+    def fetch_and_save(self, url: str) -> tuple[List[str], bool]:
         """
         Fetch a page, convert to Markdown, save to file, and extract links.
 
@@ -401,7 +410,7 @@ class DocsCrawler:
             url: URL to fetch and process.
 
         Returns:
-            List of internal link URLs found on the page.
+            Tuple of (list of internal link URLs found on the page, success flag).
         """
         self._log(f"Fetching: {url}")
 
@@ -410,13 +419,13 @@ class DocsCrawler:
             response.raise_for_status()
         except requests.RequestException as e:
             self._log(f"  Error fetching {url}: {e}", force=True)
-            return []
+            return [], False
 
         # Check content type
         content_type = response.headers.get("Content-Type", "")
         if "text/html" not in content_type and "application/xhtml" not in content_type:
             self._log(f"  Skipping non-HTML content: {content_type}")
-            return []
+            return [], True
 
         # Parse HTML
         soup = BeautifulSoup(response.text, "html.parser")
@@ -456,14 +465,14 @@ class DocsCrawler:
             if internal_url:
                 links.append(internal_url)
 
-        return links
+        return links, True
 
-    def crawl(self) -> int:
+    def crawl(self) -> tuple[int, bool]:
         """
         Execute the BFS crawl starting from the configured start URL.
 
         Returns:
-            Number of pages successfully processed.
+            Tuple of (number of pages successfully processed, start URL success flag).
         """
         # Initialize queue with start URL
         self.queue.append(self.start_url)
@@ -476,6 +485,9 @@ class DocsCrawler:
             print(f"Restricting to prefix: {self.restrict_prefix}", file=sys.stderr)
         print("", file=sys.stderr)
 
+        start_url_success = False
+        first_page = True
+
         while self.queue:
             # Check max pages limit
             if self.config.max_pages and self.pages_processed >= self.config.max_pages:
@@ -485,8 +497,15 @@ class DocsCrawler:
             url = self.queue.popleft()
 
             # Fetch and save the page
-            new_links = self.fetch_and_save(url)
-            self.pages_processed += 1
+            new_links, success = self.fetch_and_save(url)
+
+            # Track if the start URL succeeded
+            if first_page:
+                start_url_success = success
+                first_page = False
+
+            if success:
+                self.pages_processed += 1
 
             # Add new links to queue
             for link in new_links:
@@ -500,4 +519,4 @@ class DocsCrawler:
                 time.sleep(self.config.delay)
 
         print(f"\nCrawl complete. Processed {self.pages_processed} pages.", file=sys.stderr)
-        return self.pages_processed
+        return self.pages_processed, start_url_success
