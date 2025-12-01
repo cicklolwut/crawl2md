@@ -31,48 +31,55 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
-        "-s", "--start",
+        "-s",
+        "--start",
         metavar="URL",
         dest="start_url",
         help="Starting URL to crawl (required unless set via config/env)",
     )
 
     parser.add_argument(
-        "-b", "--base",
+        "-b",
+        "--base",
         metavar="BASE_URL",
         dest="base_url",
         help="Base URL to constrain crawling. If omitted, derived from --start.",
     )
 
     parser.add_argument(
-        "-o", "--output",
+        "-o",
+        "--output",
         metavar="DIR",
         help="Output directory for Markdown files (default: docs-md)",
     )
 
     parser.add_argument(
-        "-t", "--tags",
+        "-t",
+        "--tags",
         metavar="TAG",
         nargs="+",
         help="Tags to include in YAML frontmatter",
     )
 
     parser.add_argument(
-        "-p", "--restrict-prefix",
+        "-p",
+        "--restrict-prefix",
         metavar="PREFIX",
         dest="restrict_prefix",
         help="Only crawl URLs whose path starts with this prefix (e.g., /tutorial)",
     )
 
     parser.add_argument(
-        "-d", "--delay",
+        "-d",
+        "--delay",
         metavar="SECONDS",
         type=float,
         help="Delay between HTTP requests (default: 0.3)",
     )
 
     parser.add_argument(
-        "-m", "--max-pages",
+        "-m",
+        "--max-pages",
         metavar="N",
         dest="max_pages",
         type=int,
@@ -95,7 +102,8 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
-        "-v", "--verbose",
+        "-v",
+        "--verbose",
         action="store_true",
         default=None,
         help="Enable verbose logging to stderr",
@@ -166,6 +174,7 @@ def main(args: Optional[List[str]] = None) -> int:
         print(f"Error: {e}", file=sys.stderr)
         if config.verbose:
             import traceback
+
             traceback.print_exc()
         return 1
 

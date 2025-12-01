@@ -8,14 +8,13 @@ Implements BFS crawling of documentation websites with:
 - YAML frontmatter generation
 """
 
-import os
 import re
 import sys
 import time
 from collections import deque
 from datetime import date
 from pathlib import Path
-from typing import Deque, List, Optional, Set, Tuple
+from typing import Deque, List, Optional, Set
 from urllib.parse import urljoin, urlparse, urldefrag
 
 import requests
@@ -25,15 +24,34 @@ from markdownify import markdownify
 from .config import Config
 
 
-ASSET_EXTENSIONS = frozenset([
-    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
-    ".webp", ".avif",
-    ".js", ".css",
-    ".pdf", ".zip",
-    ".woff", ".woff2", ".ttf", ".eot",
-    ".mp3", ".mp4", ".webm", ".ogg",
-    ".xml", ".json", ".rss", ".atom",
-])
+ASSET_EXTENSIONS = frozenset(
+    [
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".svg",
+        ".ico",
+        ".webp",
+        ".avif",
+        ".js",
+        ".css",
+        ".pdf",
+        ".zip",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".eot",
+        ".mp3",
+        ".mp4",
+        ".webm",
+        ".ogg",
+        ".xml",
+        ".json",
+        ".rss",
+        ".atom",
+    ]
+)
 
 
 class DocsCrawler:
@@ -87,11 +105,15 @@ class DocsCrawler:
         self.pages_processed = 0
 
         self.session = requests.Session()
-        self.session.headers.update({
-            "User-Agent": config.user_agent,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.5",
-        })
+        self.session.headers.update(
+            {
+                "User-Agent": config.user_agent,
+                "Accept": (
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                ),
+                "Accept-Language": "en-US,en;q=0.5",
+            }
+        )
 
     def _log(self, message: str, force: bool = False) -> None:
         """Log a message to stderr if verbose mode is enabled or force is True."""
@@ -171,7 +193,7 @@ class DocsCrawler:
 
         Mapping rules:
         - https://example.com/ -> OUTPUT/index.md
-        - https://example.com/tutorial/ -> OUTPUT/tutorial/index.md
+        - https://example.com/tutorial/ -> OUTPUT/tutorial.md
         - https://example.com/tutorial/intro/ -> OUTPUT/tutorial/intro.md
         - https://example.com/page -> OUTPUT/page.md
 
@@ -197,7 +219,9 @@ class DocsCrawler:
             return self.output_dir / "index.md"
 
         segments = path.split("/")
-        safe_segments = [s for s in segments if s and s not in ('.', '..') and not s.startswith('.')]
+        safe_segments = [
+            s for s in segments if s and s not in (".", "..") and not s.startswith(".")
+        ]
 
         if not safe_segments:
             raise ValueError(f"Invalid path after sanitization: {url}")
@@ -205,13 +229,8 @@ class DocsCrawler:
         if len(safe_segments) == 1:
             output_path = self.output_dir / f"{safe_segments[0]}.md"
         else:
-            original_path = parsed.path
-            if original_path.endswith("/"):
-                dir_path = self.output_dir / "/".join(safe_segments[:-1])
-                output_path = dir_path / f"{safe_segments[-1]}.md"
-            else:
-                dir_path = self.output_dir / "/".join(safe_segments[:-1])
-                output_path = dir_path / f"{safe_segments[-1]}.md"
+            dir_path = self.output_dir / "/".join(safe_segments[:-1])
+            output_path = dir_path / f"{safe_segments[-1]}.md"
 
         try:
             resolved_output = output_path.resolve()
@@ -258,12 +277,15 @@ class DocsCrawler:
             main_element = soup
 
         from copy import deepcopy
+
         content = deepcopy(main_element)
 
         for tag in content.find_all(["nav", "header", "footer", "aside"]):
             tag.decompose()
 
-        for element in content.find_all(attrs={"role": ["navigation", "banner", "contentinfo", "complementary"]}):
+        for element in content.find_all(
+            attrs={"role": ["navigation", "banner", "contentinfo", "complementary"]}
+        ):
             element.decompose()
 
         return content
@@ -434,7 +456,10 @@ class DocsCrawler:
 
         while self.queue:
             if self.config.max_pages and self.pages_processed >= self.config.max_pages:
-                print(f"\nReached max pages limit ({self.config.max_pages})", file=sys.stderr)
+                print(
+                    f"\nReached max pages limit ({self.config.max_pages})",
+                    file=sys.stderr,
+                )
                 break
 
             url = self.queue.popleft()
@@ -457,5 +482,8 @@ class DocsCrawler:
             if self.config.delay > 0 and self.queue:
                 time.sleep(self.config.delay)
 
-        print(f"\nCrawl complete. Processed {self.pages_processed} pages.", file=sys.stderr)
+        print(
+            f"\nCrawl complete. Processed {self.pages_processed} pages.",
+            file=sys.stderr,
+        )
         return self.pages_processed, start_url_success

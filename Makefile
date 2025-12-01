@@ -7,7 +7,7 @@ PREFIX ?= /usr/local
 MANPREFIX ?= $(PREFIX)/share/man
 MAN1DIR ?= $(MANPREFIX)/man1
 
-.PHONY: help dev-install install uninstall man-install man-uninstall build clean distclean test
+.PHONY: help dev-install install uninstall man-install man-uninstall build clean distclean test format lint typecheck check
 
 help:
 	@echo "docs2md - Documentation website to Markdown converter"
@@ -23,6 +23,10 @@ help:
 	@echo "  man-uninstall Uninstall man page"
 	@echo "  build        Build source distribution and wheel"
 	@echo "  test         Run tests (requires pytest)"
+	@echo "  format       Format code with Black"
+	@echo "  lint         Lint code with Ruff"
+	@echo "  typecheck    Type check with mypy"
+	@echo "  check        Run all checks (format check, lint, typecheck)"
 	@echo "  clean        Remove build artifacts"
 	@echo "  distclean    Remove all generated files"
 	@echo ""
@@ -68,3 +72,17 @@ distclean: clean
 	rm -rf .pytest_cache/
 	rm -rf .eggs/
 	rm -rf .tox/
+
+format:
+	$(PYTHON) -m black docs2md/
+
+lint:
+	$(PYTHON) -m ruff check docs2md/
+
+typecheck:
+	$(PYTHON) -m mypy docs2md/
+
+check:
+	$(PYTHON) -m black --check docs2md/
+	$(PYTHON) -m ruff check docs2md/
+	$(PYTHON) -m mypy docs2md/

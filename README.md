@@ -144,6 +144,22 @@ verbose = true
 | `DOCS2MD_USER_AGENT` | Custom User-Agent |
 | `DOCS2MD_VERBOSE` | Enable verbose mode ("1" or "true") |
 
+## Development
+
+Install dev dependencies:
+
+```bash
+pip install -e ".[dev]"
+```
+
+Run checks:
+
+- `make format` - Format code with Black
+- `make lint` - Lint with Ruff
+- `make typecheck` - Type check with mypy
+- `make test` - Run tests with pytest
+- `make check` - Run all checks (format check, lint, typecheck)
+
 ## Requirements
 
 - Python 3.8+
