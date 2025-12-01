@@ -13,7 +13,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -70,7 +70,7 @@ def find_config_file() -> Optional[Path]:
     return None
 
 
-def load_config_file(path: Optional[Path] = None) -> dict:
+def load_config_file(path: Optional[Path] = None) -> Dict[str, Any]:
     """
     Load configuration from a TOML file.
 
@@ -106,7 +106,7 @@ def parse_bool_env(value: str) -> bool:
     return value.lower() in ("1", "true", "yes", "on")
 
 
-def load_env_config() -> dict:
+def load_env_config() -> Dict[str, Any]:
     """
     Load configuration from environment variables.
 
@@ -125,7 +125,7 @@ def load_env_config() -> dict:
     Returns:
         Dictionary of configuration values from environment.
     """
-    config = {}
+    config: Dict[str, Any] = {}
 
     if "DOCS2MD_START_URL" in os.environ:
         config["start_url"] = os.environ["DOCS2MD_START_URL"]
@@ -172,7 +172,9 @@ def load_env_config() -> dict:
     return config
 
 
-def merge_configs(file_config: dict, env_config: dict, cli_config: dict) -> Config:
+def merge_configs(
+    file_config: Dict[str, Any], env_config: Dict[str, Any], cli_config: Dict[str, Any]
+) -> Config:
     """
     Merge configuration from all sources with proper precedence.
 
@@ -210,7 +212,7 @@ def merge_configs(file_config: dict, env_config: dict, cli_config: dict) -> Conf
     return config
 
 
-def resolve_config(cli_args: dict) -> Config:
+def resolve_config(cli_args: Dict[str, Any]) -> Config:
     """
     Resolve final configuration from all sources.
 

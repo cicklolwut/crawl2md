@@ -72,11 +72,6 @@ python_version = "3.9"
 warn_unused_ignores = false
 ignore_missing_imports = true
 disallow_untyped_defs = false
-check_untyped_defs = false
+check_untyped_defs = true
 warn_return_any = false
 warn_unreachable = false
-
-# Disable specific checks that would require code changes
-[[tool.mypy.overrides]]
-module = "docs2md.*"
-disable_error_code = ["assignment", "return-value", "arg-type", "import-untyped"]

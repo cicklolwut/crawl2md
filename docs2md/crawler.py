@@ -14,11 +14,11 @@ import time
 from collections import deque
 from datetime import date
 from pathlib import Path
-from typing import Deque, List, Optional, Set
+from typing import Deque, List, Optional, Set, Tuple, Union
 from urllib.parse import urljoin, urlparse, urldefrag
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from markdownify import markdownify
 
 from .config import Config
@@ -68,7 +68,18 @@ class DocsCrawler:
         session: Requests session for HTTP calls.
     """
 
-    def __init__(self, config: Config):
+    config: Config
+    start_url: str
+    base_url: str
+    base_host: str
+    output_dir: Path
+    restrict_prefix: Optional[str]
+    visited: Set[str]
+    queue: Deque[str]
+    pages_processed: int
+    session: requests.Session
+
+    def __init__(self, config: Config) -> None:
         """
         Initialize the crawler with configuration.
 
@@ -241,7 +252,7 @@ class DocsCrawler:
 
         return output_path
 
-    def extract_main_html(self, soup: BeautifulSoup) -> BeautifulSoup:
+    def extract_main_html(self, soup: BeautifulSoup) -> Union[BeautifulSoup, Tag]:
         """
         Extract the main content element from an HTML document.
 
@@ -258,7 +269,7 @@ class DocsCrawler:
             soup: Parsed BeautifulSoup document.
 
         Returns:
-            BeautifulSoup object containing just the main content.
+            BeautifulSoup or Tag object containing just the main content.
         """
         main_element = None
 
@@ -379,7 +390,7 @@ class DocsCrawler:
 
         return "\n".join(lines)
 
-    def fetch_and_save(self, url: str) -> tuple[List[str], bool]:
+    def fetch_and_save(self, url: str) -> Tuple[List[str], bool]:
         """
         Fetch a page, convert to Markdown, save to file, and extract links.
 
@@ -427,14 +438,16 @@ class DocsCrawler:
 
         links = []
         for anchor in soup.find_all("a", href=True):
-            href = anchor["href"]
+            href_attr = anchor["href"]
+            # BeautifulSoup can return str or list; convert to str
+            href = href_attr if isinstance(href_attr, str) else str(href_attr)
             internal_url = self.is_internal_doc_link(href, url)
             if internal_url:
                 links.append(internal_url)
 
         return links, True
 
-    def crawl(self) -> tuple[int, bool]:
+    def crawl(self) -> Tuple[int, bool]:
         """
         Execute the BFS crawl starting from the configured start URL.
 
