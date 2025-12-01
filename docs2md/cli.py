@@ -122,7 +122,6 @@ def main(args: Optional[List[str]] = None) -> int:
     """
     parsed = parse_args(args)
 
-    # Convert parsed args to dict for config resolution
     cli_args = {
         "start_url": parsed.start_url,
         "base_url": parsed.base_url,
@@ -136,10 +135,8 @@ def main(args: Optional[List[str]] = None) -> int:
         "verbose": parsed.verbose,
     }
 
-    # Resolve final configuration
     config = resolve_config(cli_args)
 
-    # Validate required arguments
     if not config.start_url:
         print(
             "Error: Starting URL is required. "
@@ -152,7 +149,6 @@ def main(args: Optional[List[str]] = None) -> int:
         crawler = DocsCrawler(config)
         pages, start_url_success = crawler.crawl()
 
-        # If start URL failed to fetch, return error exit code
         if not start_url_success:
             return 1
 

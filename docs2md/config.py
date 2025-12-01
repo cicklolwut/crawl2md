@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
 
-# Handle tomllib availability (Python 3.11+) vs tomli backport
 if sys.version_info >= (3, 11):
     import tomllib
 else:
@@ -52,19 +51,16 @@ def find_config_file() -> Optional[Path]:
 
     Returns the first found config file path, or None if not found.
     """
-    # Check current directory first
     cwd_config = Path.cwd() / "docs2md.toml"
     if cwd_config.is_file():
         return cwd_config
 
-    # Check XDG config directory
     xdg_config_home = os.environ.get("XDG_CONFIG_HOME")
     if xdg_config_home:
         xdg_config = Path(xdg_config_home) / "docs2md" / "docs2md.toml"
         if xdg_config.is_file():
             return xdg_config
 
-    # Check default ~/.config location
     home = os.environ.get("HOME")
     if home:
         home_config = Path(home) / ".config" / "docs2md" / "docs2md.toml"
@@ -102,7 +98,6 @@ def load_config_file(path: Optional[Path] = None) -> dict:
         print(f"Warning: TOML syntax error in {path}: {e}", file=sys.stderr)
         return {}
     except Exception:
-        # Other errors like permission denied - silently ignore
         return {}
 
 
@@ -193,10 +188,8 @@ def merge_configs(file_config: dict, env_config: dict, cli_config: dict) -> Conf
     """
     config = Config()
 
-    # Apply file config first (lowest precedence after defaults)
     for key, value in file_config.items():
         if hasattr(config, key) and value is not None:
-            # Validate numeric config values
             if key == "delay" and isinstance(value, (int, float)):
                 if value >= 0:
                     setattr(config, key, value)
@@ -206,12 +199,10 @@ def merge_configs(file_config: dict, env_config: dict, cli_config: dict) -> Conf
             else:
                 setattr(config, key, value)
 
-    # Apply environment config (medium precedence)
     for key, value in env_config.items():
         if hasattr(config, key) and value is not None:
             setattr(config, key, value)
 
-    # Apply CLI config (highest precedence)
     for key, value in cli_config.items():
         if hasattr(config, key) and value is not None:
             setattr(config, key, value)
@@ -232,10 +223,8 @@ def resolve_config(cli_args: dict) -> Config:
     file_config = load_config_file()
     env_config = load_env_config()
 
-    # Filter out None values from CLI args to allow lower-precedence values through
     cli_config = {k: v for k, v in cli_args.items() if v is not None}
 
-    # Special handling: empty list from CLI should not override non-empty list from config
     if "tags" in cli_config and cli_config["tags"] == []:
         del cli_config["tags"]
 
