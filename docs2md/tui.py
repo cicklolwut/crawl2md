@@ -69,6 +69,7 @@ def _tui_loop(
     spinner_frame = 0
     spinner_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
     auto_scroll = True  # Track if we should auto-scroll logs
+    last_log_len = 0  # Track log count to detect new arrivals
 
     while True:
         # 1. Check if crawler finished or stop requested
@@ -110,6 +111,24 @@ def _tui_loop(
         elif height < 10:
             # Status + help + URL
             show_logs = False
+
+        # Calculate visible log window height for proportional scrolling
+        if show_logs:
+            log_start_line = 2 if show_url else 1
+            log_end_line = height - (1 if show_help else 0)
+            visible_log_height = max(0, log_end_line - log_start_line)
+        else:
+            visible_log_height = 0
+
+        # Stabilize viewport when new logs arrive while manually scrolled
+        total_logs = len(stats.log_lines)
+        if not auto_scroll and total_logs > last_log_len:
+            # New logs arrived while manually scrolled up
+            delta = total_logs - last_log_len
+            max_scroll = max(0, total_logs - visible_log_height)
+            scroll_offset = min(scroll_offset + delta, max_scroll)
+
+        last_log_len = total_logs
 
         # 4. Clear screen
         stdscr.clear()
@@ -164,21 +183,23 @@ def _tui_loop(
                 config.delay = max(0.0, config.delay - 0.1)
             elif key == ord("-") or key == ord("_"):
                 config.delay = min(10.0, config.delay + 0.1)
-            elif key == curses.KEY_UP:
-                # Manual scroll up
-                max_scroll = max(0, len(stats.log_lines) - 1)
-                scroll_offset = min(scroll_offset + 1, max_scroll)
-                auto_scroll = False
-            elif key == curses.KEY_DOWN:
-                # Manual scroll down
-                scroll_offset = max(scroll_offset - 1, 0)
+            elif key == curses.KEY_UP and show_logs:
+                # Scroll up by half the visible page
+                page_step = max(1, visible_log_height // 2)
+                max_scroll = max(0, len(stats.log_lines) - visible_log_height)
+                scroll_offset = min(scroll_offset + page_step, max_scroll)
+                auto_scroll = False  # Manual scroll disables auto-scroll
+            elif key == curses.KEY_DOWN and show_logs:
+                # Scroll down by half the visible page
+                page_step = max(1, visible_log_height // 2)
+                scroll_offset = max(scroll_offset - page_step, 0)
                 if scroll_offset == 0:
-                    auto_scroll = True
+                    auto_scroll = True  # Re-enable auto-scroll when at bottom
         except:
             pass
 
-        # 8. Auto-scroll to bottom if enabled
-        if auto_scroll:
+        # 8. Enforce auto-scroll semantics
+        if auto_scroll or not show_logs:
             scroll_offset = 0
 
         # 9. Update spinner
