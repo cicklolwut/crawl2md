@@ -38,6 +38,9 @@ class Config:
     no_frontmatter: bool = False
     user_agent: str = "docs2md/0.1.0 (Documentation Crawler)"
     verbose: bool = False
+    ui_mode: str = "plain"
+    dedupe: bool = False
+    dedupe_scope: str = "body"
 
 
 def find_config_file() -> Optional[Path]:
@@ -121,6 +124,9 @@ def load_env_config() -> Dict[str, Any]:
     - DOCS2MD_NO_FRONTMATTER
     - DOCS2MD_USER_AGENT
     - DOCS2MD_VERBOSE
+    - DOCS2MD_UI_MODE
+    - DOCS2MD_DEDUPE
+    - DOCS2MD_DEDUPE_SCOPE
 
     Returns:
         Dictionary of configuration values from environment.
@@ -168,6 +174,15 @@ def load_env_config() -> Dict[str, Any]:
 
     if "DOCS2MD_VERBOSE" in os.environ:
         config["verbose"] = parse_bool_env(os.environ["DOCS2MD_VERBOSE"])
+
+    if "DOCS2MD_UI_MODE" in os.environ:
+        config["ui_mode"] = os.environ["DOCS2MD_UI_MODE"]
+
+    if "DOCS2MD_DEDUPE" in os.environ:
+        config["dedupe"] = parse_bool_env(os.environ["DOCS2MD_DEDUPE"])
+
+    if "DOCS2MD_DEDUPE_SCOPE" in os.environ:
+        config["dedupe_scope"] = os.environ["DOCS2MD_DEDUPE_SCOPE"]
 
     return config
 

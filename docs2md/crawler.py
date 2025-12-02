@@ -12,9 +12,11 @@ import re
 import sys
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
-from typing import Deque, List, Optional, Set, Tuple, Union
+from typing import Deque, Dict, List, Optional, Set, Tuple, Union
 from urllib.parse import urljoin, urlparse, urldefrag
 
 import requests
@@ -22,6 +24,34 @@ from bs4 import BeautifulSoup, Tag
 from markdownify import markdownify
 
 from .config import Config
+
+
+@dataclass
+class CrawlStats:
+    """Real-time statistics for monitoring crawl progress.
+
+    This object is designed to be shared between the crawler and a future TUI.
+    All fields are updated by the crawler during execution.
+    """
+
+    start_time: float = field(default_factory=time.time)
+    pages_processed: int = 0
+    files_saved: int = 0
+    error_count: int = 0
+    duplicates_skipped: int = 0
+    queue_size: int = 0
+    current_url: Optional[str] = None
+    last_error: Optional[str] = None
+    log_lines: List[str] = field(default_factory=list)
+    paused: bool = False
+    stop_requested: bool = False
+    crawler_error: Optional[str] = None
+
+    def add_log(self, text: str, max_lines: int = 200) -> None:
+        """Add a log line with automatic rolling window."""
+        self.log_lines.append(text)
+        if len(self.log_lines) > max_lines:
+            self.log_lines.pop(0)
 
 
 ASSET_EXTENSIONS = frozenset(
@@ -78,6 +108,8 @@ class DocsCrawler:
     queue: Deque[str]
     pages_processed: int
     session: requests.Session
+    stats: CrawlStats
+    _seen_hashes: Dict[str, Path]
 
     def __init__(self, config: Config) -> None:
         """
@@ -115,6 +147,9 @@ class DocsCrawler:
         self.queue: Deque[str] = deque()
         self.pages_processed = 0
 
+        self.stats = CrawlStats()
+        self._seen_hashes: Dict[str, Path] = {}
+
         self.session = requests.Session()
         self.session.headers.update(
             {
@@ -127,7 +162,8 @@ class DocsCrawler:
         )
 
     def _log(self, message: str, force: bool = False) -> None:
-        """Log a message to stderr if verbose mode is enabled or force is True."""
+        """Log a message to stats and optionally print to stdout."""
+        self.stats.add_log(message)
         if self.config.verbose or force:
             print(message, file=sys.stderr)
 
@@ -390,6 +426,35 @@ class DocsCrawler:
 
         return "\n".join(lines)
 
+    def _extract_markdown_body(self, full_content: str) -> str:
+        """
+        Extract markdown body content, excluding YAML frontmatter.
+
+        Args:
+            full_content: Complete markdown content with optional frontmatter.
+
+        Returns:
+            Just the body portion (without frontmatter), stripped.
+        """
+        if not full_content.startswith("---"):
+            return full_content.strip()
+
+        lines = full_content.split("\n")
+        if len(lines) < 3:
+            return full_content.strip()
+
+        closing_index = None
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                closing_index = i
+                break
+
+        if closing_index is None:
+            return full_content.strip()
+
+        body_lines = lines[closing_index + 1 :]
+        return "\n".join(body_lines).strip()
+
     def fetch_and_save(self, url: str) -> Tuple[List[str], bool]:
         """
         Fetch a page, convert to Markdown, save to file, and extract links.
@@ -400,13 +465,17 @@ class DocsCrawler:
         Returns:
             Tuple of (list of internal link URLs found on the page, success flag).
         """
+        self.stats.current_url = url
         self._log(f"Fetching: {url}")
 
         try:
             response = self.session.get(url, timeout=30)
             response.raise_for_status()
         except requests.RequestException as e:
-            self._log(f"  Error fetching {url}: {e}", force=True)
+            error_msg = f"  Error fetching {url}: {e}"
+            self._log(error_msg, force=True)
+            self.stats.error_count += 1
+            self.stats.last_error = str(e)
             return [], False
 
         content_type = response.headers.get("Content-Type", "")
@@ -431,15 +500,36 @@ class DocsCrawler:
 
         output_path = self.url_to_filepath(url)
 
+        if self.config.dedupe:
+            markdown_body = self._extract_markdown_body(full_content)
+            digest = sha256(markdown_body.encode("utf-8")).hexdigest()
+
+            if digest in self._seen_hashes:
+                existing_path = self._seen_hashes[digest]
+                self.stats.duplicates_skipped += 1
+                self._log(f"  DUPLICATE body: {url} → same as {existing_path}")
+
+                links = []
+                for anchor in soup.find_all("a", href=True):
+                    href_attr = anchor["href"]
+                    href = href_attr if isinstance(href_attr, str) else str(href_attr)
+                    internal_url = self.is_internal_doc_link(href, url)
+                    if internal_url:
+                        links.append(internal_url)
+
+                return links, True
+            else:
+                self._seen_hashes[digest] = output_path
+
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
         output_path.write_text(full_content, encoding="utf-8")
         self._log(f"  Saved: {output_path}")
+        self.stats.files_saved += 1
 
         links = []
         for anchor in soup.find_all("a", href=True):
             href_attr = anchor["href"]
-            # BeautifulSoup can return str or list; convert to str
             href = href_attr if isinstance(href_attr, str) else str(href_attr)
             internal_url = self.is_internal_doc_link(href, url)
             if internal_url:
@@ -454,8 +544,20 @@ class DocsCrawler:
         Returns:
             Tuple of (number of pages successfully processed, start URL success flag).
         """
+        try:
+            return self._crawl_impl()
+        except Exception as e:
+            import traceback
+
+            self.stats.crawler_error = traceback.format_exc()
+            self._log(f"FATAL ERROR: {e}", force=True)
+            raise
+
+    def _crawl_impl(self) -> Tuple[int, bool]:
+        """Internal crawl implementation with pause/stop support."""
         self.queue.append(self.start_url)
         self.visited.add(self.start_url)
+        self.stats.queue_size = len(self.queue)
 
         print(f"Starting crawl from: {self.start_url}", file=sys.stderr)
         print(f"Base URL: {self.base_url}", file=sys.stderr)
@@ -468,6 +570,18 @@ class DocsCrawler:
         first_page = True
 
         while self.queue:
+            # Check for pause
+            while self.stats.paused:
+                time.sleep(0.1)
+                if self.stats.stop_requested:
+                    self._log("Crawl stopped by user", force=True)
+                    return self.pages_processed, start_url_success
+
+            # Check for stop request
+            if self.stats.stop_requested:
+                self._log("Crawl stopped by user", force=True)
+                return self.pages_processed, start_url_success
+
             if self.config.max_pages and self.pages_processed >= self.config.max_pages:
                 print(
                     f"\nReached max pages limit ({self.config.max_pages})",
@@ -476,6 +590,7 @@ class DocsCrawler:
                 break
 
             url = self.queue.popleft()
+            self.stats.queue_size = len(self.queue)
 
             new_links, success = self.fetch_and_save(url)
 
@@ -485,11 +600,13 @@ class DocsCrawler:
 
             if success:
                 self.pages_processed += 1
+                self.stats.pages_processed = self.pages_processed
 
             for link in new_links:
                 if link not in self.visited:
                     self.visited.add(link)
                     self.queue.append(link)
+                    self.stats.queue_size = len(self.queue)
                     self._log(f"  Queued: {link}")
 
             if self.config.delay > 0 and self.queue:

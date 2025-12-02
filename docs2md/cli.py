@@ -110,6 +110,27 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--ui",
+        choices=["plain", "curses"],
+        dest="ui_mode",
+        help="UI mode selection (default: plain)",
+    )
+
+    parser.add_argument(
+        "--dedupe",
+        action="store_true",
+        default=None,
+        help="Enable content deduplication to skip duplicate pages",
+    )
+
+    parser.add_argument(
+        "--dedupe-scope",
+        choices=["body"],
+        dest="dedupe_scope",
+        help="Deduplication scope: body = markdown body only (default: body)",
+    )
+
+    parser.add_argument(
         "--version",
         action="version",
         version=f"docs2md {__version__}",
@@ -141,6 +162,9 @@ def main(args: Optional[List[str]] = None) -> int:
         "no_frontmatter": parsed.no_frontmatter,
         "user_agent": parsed.user_agent,
         "verbose": parsed.verbose,
+        "ui_mode": parsed.ui_mode,
+        "dedupe": parsed.dedupe,
+        "dedupe_scope": parsed.dedupe_scope,
     }
 
     config = resolve_config(cli_args)
@@ -155,16 +179,47 @@ def main(args: Optional[List[str]] = None) -> int:
 
     try:
         crawler = DocsCrawler(config)
-        pages, start_url_success = crawler.crawl()
 
-        if not start_url_success:
-            return 1
+        if config.ui_mode == "curses":
+            # Run with curses TUI
+            import threading
 
-        if pages == 0:
-            print("Warning: No pages were processed.", file=sys.stderr)
-            return 1
+            from .tui import run_tui
 
-        return 0
+            # Launch crawler in background thread
+            crawler_thread = threading.Thread(
+                target=lambda: crawler.crawl(), daemon=True
+            )
+            crawler_thread.start()
+
+            # Run TUI in main thread (blocks until user quits or crawler finishes)
+            run_tui(config, crawler.stats, crawler_thread)
+
+            # Wait for crawler thread to finish
+            crawler_thread.join(timeout=1.0)
+
+            # Check results
+            if crawler.stats.crawler_error:
+                return 1
+
+            if crawler.pages_processed == 0:
+                print("Warning: No pages were processed.", file=sys.stderr)
+                return 1
+
+            return 0
+
+        else:
+            # Run in plain mode (existing behavior)
+            pages, start_url_success = crawler.crawl()
+
+            if not start_url_success:
+                return 1
+
+            if pages == 0:
+                print("Warning: No pages were processed.", file=sys.stderr)
+                return 1
+
+            return 0
 
     except KeyboardInterrupt:
         print("\nCrawl interrupted by user.", file=sys.stderr)
