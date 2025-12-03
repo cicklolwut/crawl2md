@@ -43,6 +43,7 @@ class CrawlStats:
     current_url: Optional[str] = None
     last_error: Optional[str] = None
     log_lines: List[str] = field(default_factory=list)
+    error_lines: List[str] = field(default_factory=list)  # Filtered error log entries
     paused: bool = False
     stop_requested: bool = False
     crawler_error: Optional[str] = None

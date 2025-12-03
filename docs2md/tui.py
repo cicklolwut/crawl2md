@@ -11,10 +11,509 @@ import select
 import sys
 import threading
 import time
-from typing import Optional
+from dataclasses import dataclass
+from typing import Dict, Optional, Tuple
 
 from .config import Config
 from .crawler import CrawlStats
+
+
+# ============================================================================
+# Helper Functions
+# ============================================================================
+
+
+def is_error_line(line: str) -> bool:
+    """
+    Determine if a log line represents an error.
+
+    Checks for common error indicators in log messages.
+
+    Args:
+        line: Log line to check
+
+    Returns:
+        True if line appears to be an error, False otherwise
+
+    Examples:
+        is_error_line("ERROR: Connection failed") -> True
+        is_error_line("  Error fetching page") -> True
+        is_error_line("Exception occurred") -> True
+        is_error_line("Fetching: http://example.com") -> False
+    """
+    line_lower = line.lower()
+    error_keywords = ["error", "exception", "failed", "failure", "fatal"]
+    return any(keyword in line_lower for keyword in error_keywords)
+
+
+def truncate_string(text: str, max_length: int, suffix: str = "...") -> str:
+    """
+    Truncate a string to fit within a maximum length.
+
+    Args:
+        text: String to truncate
+        max_length: Maximum length (including suffix)
+        suffix: Suffix to append if truncated (default: "...")
+
+    Returns:
+        Truncated string with suffix if needed, original if fits
+
+    Examples:
+        truncate_string("Hello World", 8) -> "Hello..."
+        truncate_string("Hi", 10) -> "Hi"
+    """
+    if len(text) <= max_length:
+        return text
+    if max_length <= len(suffix):
+        return text[:max_length]
+    return text[: max_length - len(suffix)] + suffix
+
+
+# ============================================================================
+# Layout Geometry System
+# ============================================================================
+
+
+@dataclass
+class Rect:
+    """
+    Represents a rectangular region in the terminal using inclusive coordinates.
+
+    Attributes:
+        y0: Top row (inclusive)
+        x0: Left column (inclusive)
+        y1: Bottom row (inclusive)
+        x1: Right column (inclusive)
+
+    Example:
+        Rect(y0=0, x0=0, y1=2, x1=9) represents a 3-row by 10-column region:
+        - Rows: 0, 1, 2 (3 rows total)
+        - Columns: 0, 1, 2, ..., 9 (10 columns total)
+    """
+    y0: int
+    x0: int
+    y1: int
+    x1: int
+
+
+def rect_height(r: Rect) -> int:
+    """
+    Calculate the height of a rectangle (number of rows).
+
+    Args:
+        r: Rectangle to measure
+
+    Returns:
+        Height in rows (always >= 1 for valid rectangles)
+
+    Example:
+        rect_height(Rect(y0=5, x0=0, y1=9, x1=10)) -> 5
+        (rows 5, 6, 7, 8, 9)
+    """
+    return r.y1 - r.y0 + 1
+
+
+def rect_width(r: Rect) -> int:
+    """
+    Calculate the width of a rectangle (number of columns).
+
+    Args:
+        r: Rectangle to measure
+
+    Returns:
+        Width in columns (always >= 1 for valid rectangles)
+
+    Example:
+        rect_width(Rect(y0=0, x0=5, y1=10, x1=14)) -> 10
+        (columns 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+    """
+    return r.x1 - r.x0 + 1
+
+
+def is_wide_layout(height: int, width: int) -> bool:
+    """
+    Determine if the terminal aspect ratio calls for a wide layout.
+
+    Wide layout is used when the terminal is significantly wider than it is
+    tall, allowing side-by-side panels for better space utilization.
+
+    Args:
+        height: Terminal height in rows
+        width: Terminal width in columns
+
+    Returns:
+        True if wide layout should be used (width > height * 1.2),
+        False for narrow/square layout
+
+    Examples:
+        is_wide_layout(40, 80) -> False (80 <= 40*1.2=48)
+        is_wide_layout(30, 120) -> True (120 > 30*1.2=36)
+        is_wide_layout(24, 80) -> True (80 > 24*1.2=28.8)
+    """
+    return width > height * 1.2
+
+
+def draw_window_with_border(win: "curses.window", label: str, count: int | None = None) -> Tuple[int, int]:
+    """
+    Draw a bordered window with a top-right label.
+
+    This function draws a box border around the window and places a label
+    at the top-right corner of the border. If a count is provided, it's
+    appended to the label as ": {count}".
+
+    Args:
+        win: Curses window to draw border on
+        label: Label text to display (e.g., "Meta", "Errors", "Queue", "Log")
+        count: Optional count to display after label (e.g., error count, queue size)
+
+    Returns:
+        Tuple of (inner_y0, inner_x0): coordinates where content should start
+        (1 row down and 1 column right from the border)
+
+    Raises:
+        curses.error: When window is too small to draw border or label
+
+    Examples:
+        # Draw window with simple label
+        inner_y, inner_x = draw_window_with_border(win, "Meta")
+
+        # Draw window with count
+        inner_y, inner_x = draw_window_with_border(win, "Errors", 5)
+        # Label displays as " Errors: 5 "
+    """
+    try:
+        height, width = win.getmaxyx()
+
+        # Skip drawing if window is too small
+        if height < 3 or width < 4:
+            # Return minimal valid coordinates
+            return (0, 0)
+
+        # Draw border
+        win.box()
+
+        # Build label with optional count
+        if count is not None:
+            label_text = f" {label}: {count} "
+        else:
+            label_text = f" {label} "
+
+        # Truncate label if needed (leave room for right border)
+        max_label_len = width - 2
+        if len(label_text) > max_label_len:
+            # Truncate with ellipsis
+            label_text = label_text[: max_label_len - 1] + "…"
+
+        # Position label at top-right of border
+        label_x = width - len(label_text) - 1
+        if label_x < 1:
+            label_x = 1  # Fallback if label too long
+
+        # Draw label at top border
+        win.addstr(0, label_x, label_text, curses.A_BOLD)
+
+        # Return inner content area coordinates
+        return (1, 1)
+
+    except curses.error:
+        # Window too small or other error, return safe defaults
+        return (0, 0)
+
+
+def compute_layout(height: int, width: int) -> Tuple[Dict[str, Rect], int]:
+    """
+    Compute window layout based on terminal dimensions.
+
+    This function implements two adaptive layout modes:
+
+    NARROW/SQUARE LAYOUT (width <= height * 1.2):
+    ┌─────────────────────────────┐
+    │ meta      │ errors          │  <- Top band (3 rows)
+    ├─────────────────────────────┤
+    │ queue                       │  <- Middle band (1/3 remaining)
+    ├─────────────────────────────┤
+    │ log                         │  <- Bottom band (2/3 remaining)
+    ├─────────────────────────────┤
+    │ help                        │  <- Help line (1 row)
+    └─────────────────────────────┘
+
+    WIDE LAYOUT (width > height * 1.2):
+    ┌─────────────────────────────┐
+    │ meta      │ errors          │  <- Top band (3 rows)
+    ├──────────────┬──────────────┤
+    │ queue        │ log          │  <- Lower band (remaining rows)
+    ├──────────────┴──────────────┤
+    │ help                        │  <- Help line (1 row)
+    └─────────────────────────────┘
+
+    Coordinate System:
+    - All coordinates are inclusive: Rect(y0=0, x0=0, y1=2, x1=9) is 3×10
+    - Terminal uses 0-based indexing
+    - Height and width are the terminal dimensions from stdscr.getmaxyx()
+
+    Edge Case Handling:
+    - Terminals smaller than 10 rows or 20 columns get minimal layouts
+    - All rectangles are guaranteed to have positive dimensions
+    - Coordinates are clamped to valid ranges
+
+    Args:
+        height: Terminal height in rows
+        width: Terminal width in columns
+
+    Returns:
+        Tuple of:
+        - Dictionary mapping window names to Rect objects:
+          - "meta": Metadata panel (top-left)
+          - "errors": Error summary panel (top-right)
+          - "queue": Queue status panel
+          - "log": Log output panel
+        - Help line y-coordinate (always height - 1)
+
+    Examples:
+        # Narrow terminal (40 rows × 80 cols)
+        rects, help_y = compute_layout(40, 80)
+        # meta: Rect(0, 0, 2, 39)  - 3 rows × 40 cols
+        # errors: Rect(0, 40, 2, 79) - 3 rows × 40 cols
+        # queue: Rect(3, 0, 14, 79) - 12 rows × 80 cols
+        # log: Rect(15, 0, 38, 79) - 24 rows × 80 cols
+        # help_y: 39
+
+        # Wide terminal (30 rows × 120 cols)
+        rects, help_y = compute_layout(30, 120)
+        # meta: Rect(0, 0, 2, 59)  - 3 rows × 60 cols
+        # errors: Rect(0, 60, 2, 119) - 3 rows × 60 cols
+        # queue: Rect(3, 0, 28, 59) - 26 rows × 60 cols
+        # log: Rect(3, 60, 28, 119) - 26 rows × 60 cols
+        # help_y: 29
+    """
+    # Handle minimum terminal size gracefully
+    height = max(10, height)
+    width = max(20, width)
+
+    # Reserve bottom line for help
+    help_y = height - 1
+    available_height = height - 1  # Everything except help line
+
+    # Top band is always 3 rows (for meta and errors side-by-side)
+    top_band_height = min(3, available_height // 2)
+    top_band_y1 = top_band_height - 1
+
+    # Split top band horizontally (meta on left, errors on right)
+    mid_x = width // 2
+
+    meta_rect = Rect(
+        y0=0,
+        x0=0,
+        y1=top_band_y1,
+        x1=mid_x - 1
+    )
+
+    errors_rect = Rect(
+        y0=0,
+        x0=mid_x,
+        y1=top_band_y1,
+        x1=width - 1
+    )
+
+    # Remaining rows for queue and log
+    remaining_y0 = top_band_height
+    remaining_y1 = available_height - 1
+    remaining_height = remaining_y1 - remaining_y0 + 1
+
+    if is_wide_layout(height, width):
+        # Wide layout: queue (left) and log (right) side-by-side
+        queue_rect = Rect(
+            y0=remaining_y0,
+            x0=0,
+            y1=remaining_y1,
+            x1=mid_x - 1
+        )
+
+        log_rect = Rect(
+            y0=remaining_y0,
+            x0=mid_x,
+            y1=remaining_y1,
+            x1=width - 1
+        )
+    else:
+        # Narrow layout: queue (top 1/3) and log (bottom 2/3) stacked
+        queue_height = max(1, remaining_height // 3)
+        queue_y1 = remaining_y0 + queue_height - 1
+
+        queue_rect = Rect(
+            y0=remaining_y0,
+            x0=0,
+            y1=queue_y1,
+            x1=width - 1
+        )
+
+        log_rect = Rect(
+            y0=queue_y1 + 1,
+            x0=0,
+            y1=remaining_y1,
+            x1=width - 1
+        )
+
+    # Ensure all rectangles have positive dimensions
+    rects = {
+        "meta": meta_rect,
+        "errors": errors_rect,
+        "queue": queue_rect,
+        "log": log_rect,
+    }
+
+    # Validate all rectangles (for debugging/safety)
+    for name, rect in rects.items():
+        assert rect_height(rect) >= 1, f"{name} has non-positive height"
+        assert rect_width(rect) >= 1, f"{name} has non-positive width"
+        assert 0 <= rect.y0 <= rect.y1 < height, f"{name} has invalid y coords"
+        assert 0 <= rect.x0 <= rect.x1 < width, f"{name} has invalid x coords"
+
+    return rects, help_y
+
+
+# ============================================================================
+# Window Drawing Functions
+# ============================================================================
+
+
+def draw_metadata_window(
+    win: "curses.window",
+    inner_y: int,
+    inner_x: int,
+    stats: CrawlStats,
+    config: Config,
+    is_paused: bool,
+    crawl_done: bool,
+) -> None:
+    """
+    Draw the metadata window with crawl statistics.
+
+    Displays high-level information about the crawl:
+    - Root URL (truncated if needed)
+    - Pages crawled
+    - Errors count
+    - Queue size
+    - Elapsed time
+    - Pages per second rate
+    - Status (Running/Paused/Finished)
+
+    Args:
+        win: Curses window to draw in
+        inner_y: Y coordinate for first line of content
+        inner_x: X coordinate for content start
+        stats: CrawlStats object with current statistics
+        config: Config object
+        is_paused: Whether crawl is currently paused
+        crawl_done: Whether crawl has finished
+    """
+    try:
+        height, width = win.getmaxyx()
+        max_line_width = width - inner_x - 1  # Leave room for right border
+
+        if max_line_width < 10:
+            return  # Window too narrow
+
+        current_y = inner_y
+        available_lines = height - inner_y - 1  # Leave room for bottom border
+
+        # Calculate elapsed time
+        elapsed = time.time() - stats.start_time
+
+        # Calculate rate (pages per second)
+        if elapsed > 0:
+            rate = stats.pages_processed / elapsed
+        else:
+            rate = 0.0
+
+        # Determine status
+        if crawl_done:
+            status = "Finished"
+        elif is_paused:
+            status = "Paused"
+        else:
+            status = "Running"
+
+        # Build lines to display
+        lines = [
+            f"URL: {truncate_string(config.start_url or '(none)', max_line_width - 5)}",
+            f"Pages: {stats.pages_processed}",
+            f"Errors: {stats.error_count}",
+            f"Queue: {stats.queue_size}",
+            f"Time: {elapsed:.1f}s",
+            f"Rate: {rate:.2f} p/s",
+            f"Status: {status}",
+        ]
+
+        # Draw lines
+        for i, line in enumerate(lines):
+            if i >= available_lines:
+                break  # No more room
+            try:
+                truncated_line = truncate_string(line, max_line_width)
+                win.addstr(current_y + i, inner_x, truncated_line)
+            except curses.error:
+                pass  # Line doesn't fit, skip
+
+    except curses.error:
+        pass  # Window too small
+
+
+def draw_errors_window(
+    win: "curses.window",
+    inner_y: int,
+    inner_x: int,
+    stats: CrawlStats,
+) -> None:
+    """
+    Draw the errors window with recent error messages.
+
+    Displays a scrolling view of error log entries, with most recent
+    errors at the bottom (like a log tail).
+
+    Args:
+        win: Curses window to draw in
+        inner_y: Y coordinate for first line of content
+        inner_x: X coordinate for content start
+        stats: CrawlStats object with error_lines list
+    """
+    try:
+        height, width = win.getmaxyx()
+        max_line_width = width - inner_x - 1  # Leave room for right border
+
+        if max_line_width < 10:
+            return  # Window too narrow
+
+        available_lines = height - inner_y - 1  # Leave room for bottom border
+
+        if available_lines <= 0:
+            return  # No room for content
+
+        # Check if there are any errors
+        if not stats.error_lines:
+            try:
+                win.addstr(inner_y, inner_x, "(no errors)")
+            except curses.error:
+                pass
+            return
+
+        # Show most recent errors (from the end of the list)
+        # Most recent errors appear at the bottom
+        start_idx = max(0, len(stats.error_lines) - available_lines)
+        errors_to_show = stats.error_lines[start_idx:]
+
+        # Draw errors
+        for i, error_line in enumerate(errors_to_show):
+            if i >= available_lines:
+                break
+            try:
+                truncated_line = truncate_string(error_line, max_line_width)
+                win.addstr(inner_y + i, inner_x, truncated_line)
+            except curses.error:
+                pass  # Line doesn't fit, skip
+
+    except curses.error:
+        pass  # Window too small
 
 
 def run_tui(config: Config, stats: CrawlStats, crawler_thread: threading.Thread) -> None:
@@ -56,12 +555,11 @@ def _tui_loop(
     """
     stdscr.nodelay(True)  # Non-blocking input
     curses.curs_set(0)  # Hide cursor
+    stdscr.keypad(True)  # Enable special keys
 
     # Enable mouse support for scroll wheel
     try:
         curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
-        # Disable terminal's alt screen scroll mode to capture wheel events
-        stdscr.keypad(True)
     except:
         pass  # Mouse support optional
 
@@ -76,13 +574,39 @@ def _tui_loop(
     scroll_offset = 0
     spinner_frame = 0
     spinner_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-    auto_scroll = True  # Track if we should auto-scroll logs
-    last_log_len = 0  # Track log count to detect new arrivals
-    last_logs_removed = 0  # Track removed logs for viewport compensation
+
+    # Track previous terminal size for resize detection
+    prev_height, prev_width = stdscr.getmaxyx()
+
+    # Window objects (created on first iteration and on resize)
+    windows = None
+
+    # Track last processed log index for error filtering
+    last_log_index = 0
+    max_error_lines = 100  # Keep last 100 errors
 
     while True:
-        # 1. Check if crawler finished or stop requested
-        if not crawler_thread.is_alive() and stats.crawler_error is None:
+        # 1. Filter new error lines from log
+        current_log_count = len(stats.log_lines)
+        if current_log_count > last_log_index:
+            # Process new log lines
+            new_logs = stats.log_lines[last_log_index:current_log_count]
+            for log_line in new_logs:
+                if is_error_line(log_line):
+                    stats.error_lines.append(log_line)
+
+            # Trim error_lines to max size
+            if len(stats.error_lines) > max_error_lines:
+                stats.error_lines = stats.error_lines[-max_error_lines:]
+
+            last_log_index = current_log_count
+
+        # 2. Determine crawl state
+        crawl_done = not crawler_thread.is_alive() and stats.crawler_error is None
+        is_paused = stats.paused
+
+        # 3. Check if crawler finished or stop requested
+        if crawl_done:
             # Normal completion - wait a moment for user to see final state
             time.sleep(1)
             break
@@ -91,7 +615,7 @@ def _tui_loop(
             # User quit and crawler stopped
             break
 
-        # 2. Get terminal size
+        # 4. Get terminal size
         try:
             height, width = stdscr.getmaxyx()
         except curses.error:
@@ -99,191 +623,133 @@ def _tui_loop(
             time.sleep(0.1)
             continue
 
-        # 3. Determine panel visibility based on height (adaptive layout)
-        show_status = True
-        show_help = True
-        show_url = True
-        show_logs = True
-        small_terminal_warning = False
+        # 5. Detect terminal resize and recreate windows
+        if windows is None or height != prev_height or width != prev_width:
+            prev_height, prev_width = height, width
 
-        if height < 4:
-            # Status bar only + warning
-            show_help = False
-            show_url = False
-            show_logs = False
-            small_terminal_warning = True
-        elif height < 7:
-            # Status + help + warning
-            show_url = False
-            show_logs = False
-            small_terminal_warning = True
-        elif height < 10:
-            # Status + help + URL
-            show_logs = False
+            # Compute layout
+            rects, help_y = compute_layout(height, width)
 
-        # Calculate visible log window height for proportional scrolling
-        if show_logs:
-            log_start_line = 2 if show_url else 1
-            log_end_line = height - (1 if show_help else 0)
-            visible_log_height = max(0, log_end_line - log_start_line)
-        else:
-            visible_log_height = 0
+            # Create subwindows for each panel
+            try:
+                windows = {
+                    "meta": stdscr.subwin(
+                        rect_height(rects["meta"]),
+                        rect_width(rects["meta"]),
+                        rects["meta"].y0,
+                        rects["meta"].x0
+                    ),
+                    "errors": stdscr.subwin(
+                        rect_height(rects["errors"]),
+                        rect_width(rects["errors"]),
+                        rects["errors"].y0,
+                        rects["errors"].x0
+                    ),
+                    "queue": stdscr.subwin(
+                        rect_height(rects["queue"]),
+                        rect_width(rects["queue"]),
+                        rects["queue"].y0,
+                        rects["queue"].x0
+                    ),
+                    "log": stdscr.subwin(
+                        rect_height(rects["log"]),
+                        rect_width(rects["log"]),
+                        rects["log"].y0,
+                        rects["log"].x0
+                    ),
+                }
+            except curses.error:
+                # Terminal too small, skip this iteration
+                time.sleep(0.1)
+                continue
 
-        # Stabilize viewport when logs change while manually scrolled
-        total_logs = len(stats.log_lines)
-        if not auto_scroll:
-            # Calculate actual logs added (accounting for buffer rolling)
-            # When buffer is full, logs are removed from front and added to back
-            # We need to track BOTH to keep viewport stable
-            actual_total_logs = total_logs + stats.logs_removed
-            last_actual_total = last_log_len + last_logs_removed
-            logs_added = actual_total_logs - last_actual_total
-
-            if logs_added != 0:
-                # Adjust scroll_offset to compensate for new logs
-                scroll_offset += logs_added
-                # Clamp to valid range
-                max_scroll = max(0, total_logs - visible_log_height)
-                scroll_offset = max(0, min(scroll_offset, max_scroll))
-
-        last_log_len = total_logs
-        last_logs_removed = stats.logs_removed
-
-        # 4. Clear screen
+        # 6. Clear all windows
         stdscr.clear()
+        for win in windows.values():
+            try:
+                win.clear()
+            except curses.error:
+                pass
 
-        # 5. Render visible panels
+        # 7. Render each window with border and content
         try:
-            if show_status:
-                _render_status_bar(
-                    stdscr,
-                    0,
-                    width,
-                    stats,
-                    config,
-                    spinner_frames[spinner_frame],
-                    small_terminal_warning,
-                )
+            # Meta window - now with real content
+            meta_win = windows["meta"]
+            inner_y, inner_x = draw_window_with_border(meta_win, "Meta", stats.pages_processed)
+            draw_metadata_window(meta_win, inner_y, inner_x, stats, config, is_paused, crawl_done)
 
-            if show_url:
-                _render_current_url(stdscr, 1, width, stats)
+            # Errors window - now with real content
+            errors_win = windows["errors"]
+            error_count = stats.error_count
+            inner_y, inner_x = draw_window_with_border(errors_win, "Errors", error_count)
+            draw_errors_window(errors_win, inner_y, inner_x, stats)
 
-            if show_logs:
-                log_start_line = 2 if show_url else 1
-                log_end_line = height - (1 if show_help else 0)
-                _render_log_window(
-                    stdscr, log_start_line, log_end_line, width, stats, scroll_offset
-                )
+            # Queue window - still placeholder (Phase 4)
+            queue_win = windows["queue"]
+            queue_size = stats.queue_size
+            inner_y, inner_x = draw_window_with_border(queue_win, "Queue", queue_size)
+            try:
+                queue_win.addstr(inner_y, inner_x, "Queue window (Phase 4)")
+            except curses.error:
+                pass
 
-            if show_help:
-                _render_help_line(stdscr, height - 1, width)
-
-            if stats.crawler_error is not None:
-                _render_error_panel(stdscr, height, width, stats.crawler_error)
+            # Log window - still placeholder (Phase 4)
+            log_win = windows["log"]
+            inner_y, inner_x = draw_window_with_border(log_win, "Log")
+            try:
+                log_win.addstr(inner_y, inner_x, "Log window (Phase 4)")
+            except curses.error:
+                pass
 
         except curses.error:
-            # Screen too small or other rendering issue, skip
+            # Rendering error, skip
             pass
 
-        # 6. Refresh screen
+        # 8. Render help line
         try:
+            help_text = "q:quit  p:pause  [Phase 3: Metadata + Errors]"
+            if len(help_text) > width:
+                help_text = help_text[: width - 3] + "..."
+
+            if curses.has_colors():
+                stdscr.addstr(help_y, 0, help_text, curses.color_pair(1))
+            else:
+                stdscr.addstr(help_y, 0, help_text, curses.A_REVERSE)
+        except curses.error:
+            pass
+
+        # 9. Show error overlay if crawler crashed
+        if stats.crawler_error is not None:
+            try:
+                _render_error_panel(stdscr, height, width, stats.crawler_error)
+            except curses.error:
+                pass
+
+        # 10. Refresh all windows
+        try:
+            for win in windows.values():
+                try:
+                    win.refresh()
+                except curses.error:
+                    pass
             stdscr.refresh()
         except curses.error:
             pass
 
-        # 7. Handle keyboard input
+        # 11. Handle keyboard input
         try:
             key = stdscr.getch()
             if key == ord("q") or key == ord("Q"):
                 stats.stop_requested = True
             elif key == ord("p") or key == ord("P"):
                 stats.paused = not stats.paused
-            elif key == ord("+") or key == ord("="):
-                config.delay = max(0.0, config.delay - 0.1)
-            elif key == ord("-") or key == ord("_"):
-                config.delay = min(10.0, config.delay + 0.1)
-            elif key == curses.KEY_UP and show_logs:
-                # Compute scroll step based on configuration
-                if config.scroll_lines > 0:
-                    step = config.scroll_lines
-                else:
-                    step = max(1, visible_log_height // 2)
-                # Scroll up by step
-                max_scroll = max(0, len(stats.log_lines) - visible_log_height)
-                scroll_offset = min(scroll_offset + step, max_scroll)
-                auto_scroll = False  # Manual scroll disables auto-scroll
-            elif key == curses.KEY_DOWN and show_logs:
-                # Compute scroll step based on configuration
-                if config.scroll_lines > 0:
-                    step = config.scroll_lines
-                else:
-                    step = max(1, visible_log_height // 2)
-                # Scroll down by step
-                scroll_offset = max(scroll_offset - step, 0)
-                if scroll_offset == 0:
-                    auto_scroll = True  # Re-enable auto-scroll when at bottom
-            elif key == curses.KEY_PPAGE and show_logs:
-                # Page Up (often sent by mouse scroll wheel up)
-                if config.scroll_lines > 0:
-                    step = config.scroll_lines
-                else:
-                    step = max(1, visible_log_height // 2)
-                max_scroll = max(0, len(stats.log_lines) - visible_log_height)
-                scroll_offset = min(scroll_offset + step, max_scroll)
-                auto_scroll = False  # Manual scroll disables auto-scroll
-            elif key == curses.KEY_NPAGE and show_logs:
-                # Page Down (often sent by mouse scroll wheel down)
-                if config.scroll_lines > 0:
-                    step = config.scroll_lines
-                else:
-                    step = max(1, visible_log_height // 2)
-                scroll_offset = max(scroll_offset - step, 0)
-                if scroll_offset == 0:
-                    auto_scroll = True  # Re-enable auto-scroll when at bottom
-            elif key == curses.KEY_HOME and show_logs:
-                # Jump to top of logs
-                max_scroll = max(0, len(stats.log_lines) - visible_log_height)
-                scroll_offset = max_scroll
-                auto_scroll = False
-            elif key == curses.KEY_END and show_logs:
-                # Jump to bottom of logs
-                scroll_offset = 0
-                auto_scroll = True
-            elif key == curses.KEY_MOUSE and show_logs:
-                # Handle mouse scroll wheel
-                try:
-                    _, _, _, _, bstate = curses.getmouse()
-                    # Compute scroll step
-                    if config.scroll_lines > 0:
-                        step = config.scroll_lines
-                    else:
-                        step = max(1, visible_log_height // 2)
-
-                    # Check for scroll up (button 4) or scroll down (button 5)
-                    # BUTTON4_PRESSED = scroll up, BUTTON5_PRESSED = scroll down
-                    if bstate & curses.BUTTON4_PRESSED:
-                        # Scroll up
-                        max_scroll = max(0, len(stats.log_lines) - visible_log_height)
-                        scroll_offset = min(scroll_offset + step, max_scroll)
-                        auto_scroll = False
-                    elif bstate & curses.BUTTON5_PRESSED:
-                        # Scroll down
-                        scroll_offset = max(scroll_offset - step, 0)
-                        if scroll_offset == 0:
-                            auto_scroll = True
-                except:
-                    pass  # Ignore mouse errors
         except:
             pass
 
-        # 8. Enforce auto-scroll semantics
-        if auto_scroll or not show_logs:
-            scroll_offset = 0
-
-        # 9. Update spinner
+        # 12. Update spinner
         spinner_frame = (spinner_frame + 1) % len(spinner_frames)
 
-        # 10. Sleep briefly to avoid CPU spinning
+        # 13. Sleep briefly to avoid CPU spinning
         time.sleep(0.1)
 
 
@@ -610,3 +1076,78 @@ def _update_config_delay(new_delay: float) -> None:
 
     except Exception as e:
         print(f"Warning: Could not update config file: {e}")
+
+
+# ============================================================================
+# Layout Validation Tests (for development)
+# ============================================================================
+#
+# Uncomment this section to test layout computation:
+#
+# if __name__ == "__main__":
+#     # Test layout computation
+#     print("Testing layout computation...\n")
+#
+#     # Test narrow/square layout (height * 1.2 >= width)
+#     rects_narrow, help_y_narrow = compute_layout(40, 40)
+#     print(f"Narrow/Square (40x40): help_y={help_y_narrow}")
+#     print(f"  Layout type: {'WIDE' if is_wide_layout(40, 40) else 'NARROW'}")
+#     for name, rect in rects_narrow.items():
+#         print(f"  {name}: {rect} (h={rect_height(rect)}, w={rect_width(rect)})")
+#
+#     # Test wide layout
+#     rects_wide, help_y_wide = compute_layout(30, 120)
+#     print(f"\nWide (30x120): help_y={help_y_wide}")
+#     print(f"  Layout type: {'WIDE' if is_wide_layout(30, 120) else 'NARROW'}")
+#     for name, rect in rects_wide.items():
+#         print(f"  {name}: {rect} (h={rect_height(rect)}, w={rect_width(rect)})")
+#
+#     # Test standard terminal (80x24 rotated = 24 rows x 80 cols)
+#     rects_std, help_y_std = compute_layout(24, 80)
+#     print(f"\nStandard 80x24 (24x80): help_y={help_y_std}")
+#     print(f"  Layout type: {'WIDE' if is_wide_layout(24, 80) else 'NARROW'}")
+#     for name, rect in rects_std.items():
+#         print(f"  {name}: {rect} (h={rect_height(rect)}, w={rect_width(rect)})")
+#
+#     # Test edge case - tiny terminal (gets clamped to 10x20)
+#     rects_tiny, help_y_tiny = compute_layout(8, 15)
+#     print(f"\nTiny (8x15 -> clamped to 10x20): help_y={help_y_tiny}")
+#     print(f"  Layout type: {'WIDE' if is_wide_layout(8, 15) else 'NARROW'}")
+#     for name, rect in rects_tiny.items():
+#         print(f"  {name}: {rect} (h={rect_height(rect)}, w={rect_width(rect)})")
+#
+#     # Test edge case - very wide terminal
+#     rects_very_wide, help_y_very_wide = compute_layout(20, 200)
+#     print(f"\nVery wide (20x200): help_y={help_y_very_wide}")
+#     print(f"  Layout type: {'WIDE' if is_wide_layout(20, 200) else 'NARROW'}")
+#     for name, rect in rects_very_wide.items():
+#         print(f"  {name}: {rect} (h={rect_height(rect)}, w={rect_width(rect)})")
+#
+#     # Test edge case - very tall terminal (narrow)
+#     rects_tall, help_y_tall = compute_layout(80, 60)
+#     print(f"\nTall (80x60): help_y={help_y_tall}")
+#     print(f"  Layout type: {'WIDE' if is_wide_layout(80, 60) else 'NARROW'}")
+#     for name, rect in rects_tall.items():
+#         print(f"  {name}: {rect} (h={rect_height(rect)}, w={rect_width(rect)})")
+#
+#     # Verify assertions for all layouts
+#     print("\nVerifying layout correctness:")
+#     test_cases = [
+#         (40, 40, "narrow 40x40"),
+#         (30, 120, "wide 30x120"),
+#         (24, 80, "standard 24x80"),
+#         (10, 20, "tiny 10x20"),
+#         (80, 60, "tall 80x60"),
+#     ]
+#
+#     for h, w, name in test_cases:
+#         rects, help_y = compute_layout(h, w)
+#         # Verify help_y
+#         assert help_y == max(10, h) - 1, f"{name}: help_y mismatch"
+#         # Verify all rects have positive dimensions
+#         for rect_name, rect in rects.items():
+#             assert rect_height(rect) >= 1, f"{name}/{rect_name}: non-positive height"
+#             assert rect_width(rect) >= 1, f"{name}/{rect_name}: non-positive width"
+#         print(f"  {name}: OK")
+#
+#     print("\nAll tests completed successfully!")
