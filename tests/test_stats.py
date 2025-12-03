@@ -37,11 +37,24 @@ def test_crawl_stats_add_log_overflow():
     """Verify oldest logs removed when exceeding max_lines."""
     stats = CrawlStats()
     for i in range(250):
-        stats.add_log(f"Log {i}")
+        stats.add_log(f"Log {i}", max_lines=200)
     # Should only keep last 200
     assert len(stats.log_lines) == 200
     assert stats.log_lines[0] == "Log 50"
     assert stats.log_lines[-1] == "Log 249"
+    assert stats.logs_removed == 50
+
+
+def test_crawl_stats_add_log_unlimited():
+    """Verify unlimited buffer when max_lines=0."""
+    stats = CrawlStats()
+    for i in range(500):
+        stats.add_log(f"Log {i}", max_lines=0)
+    # Should keep all logs
+    assert len(stats.log_lines) == 500
+    assert stats.log_lines[0] == "Log 0"
+    assert stats.log_lines[-1] == "Log 499"
+    assert stats.logs_removed == 0
 
 
 def test_crawl_stats_modifications():

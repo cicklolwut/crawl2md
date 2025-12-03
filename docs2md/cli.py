@@ -139,6 +139,14 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--max-log-lines",
+        metavar="N",
+        type=int,
+        dest="max_log_lines",
+        help="Maximum log buffer size in TUI (default: 0 = unlimited)",
+    )
+
+    parser.add_argument(
         "--version",
         action="version",
         version=f"docs2md {__version__}",
@@ -174,13 +182,18 @@ def main(args: Optional[List[str]] = None) -> int:
         "dedupe": parsed.dedupe,
         "dedupe_scope": parsed.dedupe_scope,
         "scroll_lines": parsed.scroll_lines,
+        "max_log_lines": parsed.max_log_lines,
     }
 
     config = resolve_config(cli_args)
 
-    # Clamp negative scroll_lines to 0 (auto mode)
+    # Clamp negative values to 0
+    # scroll_lines: 0 = auto mode (half-page)
+    # max_log_lines: 0 = unlimited
     if config.scroll_lines < 0:
         config.scroll_lines = 0
+    if config.max_log_lines < 0:
+        config.max_log_lines = 0
 
     if not config.start_url:
         print(

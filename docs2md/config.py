@@ -42,6 +42,7 @@ class Config:
     dedupe: bool = False
     dedupe_scope: str = "body"
     scroll_lines: int = 0  # 0 means auto (half-page), >0 means fixed step
+    max_log_lines: int = 0  # 0 means unlimited, >0 means max buffer size
 
 
 def find_config_file() -> Optional[Path]:
@@ -129,6 +130,7 @@ def load_env_config() -> Dict[str, Any]:
     - DOCS2MD_DEDUPE
     - DOCS2MD_DEDUPE_SCOPE
     - DOCS2MD_SCROLL_LINES
+    - DOCS2MD_MAX_LOG_LINES
 
     Returns:
         Dictionary of configuration values from environment.
@@ -191,6 +193,14 @@ def load_env_config() -> Dict[str, Any]:
             scroll_lines = int(os.environ["DOCS2MD_SCROLL_LINES"])
             if scroll_lines >= 0:  # Accept 0 or positive
                 config["scroll_lines"] = scroll_lines
+        except ValueError:
+            pass  # Ignore invalid values, keep default
+
+    if "DOCS2MD_MAX_LOG_LINES" in os.environ:
+        try:
+            max_log_lines = int(os.environ["DOCS2MD_MAX_LOG_LINES"])
+            if max_log_lines >= 0:  # Accept 0 (unlimited) or positive
+                config["max_log_lines"] = max_log_lines
         except ValueError:
             pass  # Ignore invalid values, keep default
 

@@ -48,13 +48,17 @@ class CrawlStats:
     crawler_error: Optional[str] = None
     logs_removed: int = 0  # Track number of logs removed from front of buffer
 
-    def add_log(self, text: str, max_lines: int = 200) -> None:
-        """Add a log line with automatic rolling window.
+    def add_log(self, text: str, max_lines: int = 0) -> None:
+        """Add a log line with optional rolling window.
+
+        Args:
+            text: Log message to add
+            max_lines: Maximum buffer size. 0 = unlimited, >0 = rolling buffer
 
         Tracks removed logs so viewport stabilization can compensate.
         """
         self.log_lines.append(text)
-        if len(self.log_lines) > max_lines:
+        if max_lines > 0 and len(self.log_lines) > max_lines:
             self.log_lines.pop(0)
             self.logs_removed += 1
 
@@ -168,7 +172,7 @@ class DocsCrawler:
 
     def _log(self, message: str, force: bool = False) -> None:
         """Log a message to stats and optionally print to stdout."""
-        self.stats.add_log(message)
+        self.stats.add_log(message, max_lines=self.config.max_log_lines)
         if self.config.verbose or force:
             print(message, file=sys.stderr)
 
