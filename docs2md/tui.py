@@ -416,6 +416,104 @@ def compute_layout(height: int, width: int) -> Tuple[Dict[str, Rect], int]:
 # ============================================================================
 
 
+def draw_help_overlay(stdscr: "curses.window", height: int, width: int) -> None:
+    """
+    Draw a centered help overlay showing all keyboard controls.
+
+    Args:
+        stdscr: Curses window to draw in
+        height: Terminal height in rows
+        width: Terminal width in columns
+    """
+    # Define help content
+    help_lines = [
+        "Keyboard Controls",
+        "",
+        "Navigation:",
+        "  \u2191/\u2193        Scroll log up/down by one line",
+        "  PgUp/PgDn  Scroll log up/down by half page",
+        "  Home       Jump to oldest logs",
+        "  End        Jump to newest logs",
+        "",
+        "Mouse:",
+        "  Wheel      Scroll log window",
+        "",
+        "Controls:",
+        "  p          Pause/resume crawl",
+        "  q          Quit (exit TUI)",
+        "",
+        "Help:",
+        "  h          Toggle this help screen",
+        "  Esc        Close this help screen",
+        "",
+        "After crawl finishes, press 'q' to exit",
+    ]
+
+    # Calculate box dimensions (centered)
+    box_height = min(len(help_lines) + 4, height - 4)  # +4 for borders and padding
+    box_width = min(62, width - 4)  # Leave margins
+
+    # Calculate position (centered)
+    start_y = max(0, (height - box_height) // 2)
+    start_x = max(0, (width - box_width) // 2)
+
+    try:
+        # Draw box background (filled with spaces)
+        for i in range(box_height):
+            y_pos = start_y + i
+            if 0 <= y_pos < height:
+                try:
+                    stdscr.addstr(y_pos, start_x, " " * box_width, curses.A_REVERSE)
+                except curses.error:
+                    pass
+
+        # Draw border
+        for i in range(box_height):
+            y_pos = start_y + i
+            if 0 <= y_pos < height:
+                if i == 0 or i == box_height - 1:
+                    # Top and bottom border
+                    border = "+" + "-" * (box_width - 2) + "+"
+                    try:
+                        stdscr.addstr(y_pos, start_x, border, curses.A_REVERSE | curses.A_BOLD)
+                    except curses.error:
+                        pass
+                else:
+                    # Side borders
+                    try:
+                        stdscr.addstr(y_pos, start_x, "|", curses.A_REVERSE | curses.A_BOLD)
+                        stdscr.addstr(y_pos, start_x + box_width - 1, "|", curses.A_REVERSE | curses.A_BOLD)
+                    except curses.error:
+                        pass
+
+        # Draw help content
+        content_start_y = start_y + 2
+        content_width = box_width - 4  # Leave padding
+        available_content_lines = box_height - 4
+
+        for i, line in enumerate(help_lines[:available_content_lines]):
+            y_pos = content_start_y + i
+            if 0 <= y_pos < height:
+                # Center title, left-align others
+                if i == 0:  # Title
+                    line_x = start_x + (box_width - len(line)) // 2
+                    try:
+                        stdscr.addstr(y_pos, line_x, line, curses.A_REVERSE | curses.A_BOLD)
+                    except curses.error:
+                        pass
+                else:
+                    # Truncate if needed
+                    display_line = line[:content_width] if len(line) > content_width else line
+                    line_x = start_x + 2
+                    try:
+                        stdscr.addstr(y_pos, line_x, display_line, curses.A_REVERSE)
+                    except curses.error:
+                        pass
+
+    except curses.error:
+        pass  # Terminal too small or other error
+
+
 def draw_metadata_window(
     win: "curses.window",
     inner_y: int,
@@ -810,7 +908,12 @@ def _tui_loop(
     last_log_index = 0
     max_error_lines = 100  # Keep last 100 errors
 
-    while True:
+    # Phase 5: Help overlay and completion state
+    show_help_overlay = False
+    user_requested_exit = False
+    crawl_done = False
+
+    while not user_requested_exit:
         # 1. Filter new error lines from log
         current_log_count = len(stats.log_lines)
         if current_log_count > last_log_index:
@@ -827,18 +930,21 @@ def _tui_loop(
             last_log_index = current_log_count
 
         # 2. Determine crawl state
-        crawl_done = not crawler_thread.is_alive() and stats.crawler_error is None
+        # Check if crawler has finished (thread is dead and no error)
+        if not crawler_thread.is_alive() and stats.crawler_error is None:
+            crawl_done = True
+
+        # Also consider finished if stop was requested and thread is dead
+        if stats.stop_requested and not crawler_thread.is_alive():
+            crawl_done = True
+
         is_paused = stats.paused
 
-        # 3. Check if crawler finished or stop requested
-        if crawl_done:
-            # Normal completion - wait a moment for user to see final state
-            time.sleep(1)
-            break
-
-        if stats.stop_requested and not crawler_thread.is_alive():
-            # User quit and crawler stopped
-            break
+        # 3. Check for crash (immediate exit)
+        if stats.crawler_error is not None:
+            # Crawler crashed, but stay in TUI to show error panel
+            # User can press 'q' to exit
+            pass
 
         # 4. Get terminal size
         try:
@@ -950,7 +1056,10 @@ def _tui_loop(
 
         # 9. Render help line
         try:
-            help_text = "q:quit  p:pause  ↑↓:scroll  PgUp/PgDn:page  Home/End:jump"
+            help_text = "q:quit  p:pause  ↑/↓:scroll  PgUp/PgDn:page  h:help"
+            if crawl_done:
+                help_text += "  (finished - press q to exit)"
+
             if len(help_text) > width:
                 help_text = help_text[: width - 3] + "..."
 
@@ -968,7 +1077,14 @@ def _tui_loop(
             except curses.error:
                 pass
 
-        # 11. Refresh all windows
+        # 11. Show help overlay if requested
+        if show_help_overlay:
+            try:
+                draw_help_overlay(stdscr, height, width)
+            except curses.error:
+                pass
+
+        # 12. Refresh all windows
         try:
             for win in windows.values():
                 try:
@@ -979,13 +1095,24 @@ def _tui_loop(
         except curses.error:
             pass
 
-        # 12. Handle keyboard input
+        # 13. Handle keyboard input
         try:
             key = stdscr.getch()
             if key == ord("q") or key == ord("Q"):
+                # Request exit - this will stop the crawler if still running
+                user_requested_exit = True
                 stats.stop_requested = True
+            elif key == ord("h") or key == ord("H"):
+                # Toggle help overlay
+                show_help_overlay = not show_help_overlay
+            elif key == 27:  # Esc key
+                # Close help overlay if open
+                if show_help_overlay:
+                    show_help_overlay = False
             elif key == ord("p") or key == ord("P"):
-                stats.paused = not stats.paused
+                # Only allow pause/resume if crawl is not done
+                if not crawl_done:
+                    stats.paused = not stats.paused
             elif key == curses.KEY_UP:
                 # Scroll up (into history)
                 scroll_offset = min(scroll_offset + 1, max_scroll_offset)
@@ -1030,10 +1157,11 @@ def _tui_loop(
         except:
             pass
 
-        # 13. Update spinner
-        spinner_frame = (spinner_frame + 1) % len(spinner_frames)
+        # 14. Update spinner (only if crawl not done)
+        if not crawl_done:
+            spinner_frame = (spinner_frame + 1) % len(spinner_frames)
 
-        # 14. Sleep briefly to avoid CPU spinning
+        # 15. Sleep briefly to avoid CPU spinning
         time.sleep(0.1)
 
 
