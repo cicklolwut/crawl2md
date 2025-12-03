@@ -46,6 +46,45 @@ def is_error_line(line: str) -> bool:
     return any(keyword in line_lower for keyword in error_keywords)
 
 
+def is_main_log_line(line: str) -> bool:
+    """
+    Determine if a log line should appear in the main log window.
+
+    Filters for fetch/save activity lines while excluding errors
+    (which appear in the Errors window) and verbose debug info.
+
+    Args:
+        line: Log line to check
+
+    Returns:
+        True if line should appear in main log window, False otherwise
+
+    Examples:
+        is_main_log_line("Fetching: http://example.com") -> True
+        is_main_log_line("  Saved: output.md") -> True
+        is_main_log_line("  Queued: http://example.com/page") -> True
+        is_main_log_line("  Error fetching page") -> False (errors go to Errors window)
+        is_main_log_line("DUPLICATE body: ...") -> True (useful info)
+    """
+    # Exclude errors - they go to the Errors window
+    if is_error_line(line):
+        return False
+
+    # Include lines with these patterns (fetch/save activity)
+    line_lower = line.lower()
+    include_keywords = [
+        "fetch",
+        "saved",
+        "wrote",
+        "download",
+        "queued",
+        "duplicate",
+        "skipping",
+    ]
+
+    return any(keyword in line_lower for keyword in include_keywords)
+
+
 def truncate_string(text: str, max_length: int, suffix: str = "...") -> str:
     """
     Truncate a string to fit within a maximum length.
@@ -516,6 +555,190 @@ def draw_errors_window(
         pass  # Window too small
 
 
+def draw_queue_window(
+    win: "curses.window",
+    inner_y: int,
+    inner_x: int,
+    stats: CrawlStats,
+) -> None:
+    """
+    Draw the queue window with queue state information.
+
+    Displays:
+    - Total queue length
+    - Currently processing URLs (in_flight)
+    - Sample of upcoming URLs (truncated to fit)
+
+    Args:
+        win: Curses window to draw in
+        inner_y: Y coordinate for first line of content
+        inner_x: X coordinate for content start
+        stats: CrawlStats object with queue information
+    """
+    try:
+        height, width = win.getmaxyx()
+        max_line_width = width - inner_x - 1  # Leave room for right border
+
+        if max_line_width < 10:
+            return  # Window too narrow
+
+        available_lines = height - inner_y - 1  # Leave room for bottom border
+
+        if available_lines <= 0:
+            return  # No room for content
+
+        current_y = inner_y
+
+        # Check if queue is empty
+        if stats.queue_size == 0 and not stats.in_flight:
+            try:
+                win.addstr(current_y, inner_x, "Queue empty")
+            except curses.error:
+                pass
+            return
+
+        # Show queue length
+        try:
+            queue_info = f"Queue: {stats.queue_size} URLs"
+            win.addstr(current_y, inner_x, truncate_string(queue_info, max_line_width))
+            current_y += 1
+        except curses.error:
+            pass
+
+        # Show in-flight URLs
+        if stats.in_flight and current_y < inner_y + available_lines:
+            try:
+                in_flight_info = f"Processing: {len(stats.in_flight)} URLs"
+                win.addstr(
+                    current_y, inner_x, truncate_string(in_flight_info, max_line_width)
+                )
+                current_y += 1
+            except curses.error:
+                pass
+
+            # List in-flight URLs
+            for url in stats.in_flight:
+                if current_y >= inner_y + available_lines:
+                    break
+                try:
+                    url_display = f"  {url}"
+                    win.addstr(
+                        current_y, inner_x, truncate_string(url_display, max_line_width)
+                    )
+                    current_y += 1
+                except curses.error:
+                    pass
+
+        # Separator
+        if current_y < inner_y + available_lines:
+            try:
+                separator = "---"
+                win.addstr(current_y, inner_x, separator)
+                current_y += 1
+            except curses.error:
+                pass
+
+        # Show sample of upcoming URLs
+        if stats.queue_sample and current_y < inner_y + available_lines:
+            for url in stats.queue_sample:
+                if current_y >= inner_y + available_lines:
+                    break
+                try:
+                    url_display = f"  {url}"
+                    win.addstr(
+                        current_y, inner_x, truncate_string(url_display, max_line_width)
+                    )
+                    current_y += 1
+                except curses.error:
+                    pass
+
+    except curses.error:
+        pass  # Window too small
+
+
+def draw_main_log_window(
+    win: "curses.window",
+    inner_y: int,
+    inner_x: int,
+    stats: CrawlStats,
+    scroll_offset: int,
+    auto_scroll: bool,
+) -> int:
+    """
+    Draw the main log window with filtered logs and scrolling support.
+
+    Displays filtered log entries (fetch/save events) with scrolling.
+    Filters out errors (shown in Errors window) and verbose debug info.
+
+    Args:
+        win: Curses window to draw in
+        inner_y: Y coordinate for first line of content
+        inner_x: X coordinate for content start
+        stats: CrawlStats object with log_lines list
+        scroll_offset: Number of lines to scroll from bottom (0 = at bottom)
+        auto_scroll: If True, automatically scroll to follow new entries
+
+    Returns:
+        Number of visible filtered log lines (for scroll calculations)
+    """
+    try:
+        height, width = win.getmaxyx()
+        max_line_width = width - inner_x - 1  # Leave room for right border
+
+        if max_line_width < 10:
+            return 0  # Window too narrow
+
+        available_lines = height - inner_y - 1  # Leave room for bottom border
+
+        if available_lines <= 0:
+            return 0  # No room for content
+
+        # Filter log lines for main log window
+        filtered_lines = [line for line in stats.log_lines if is_main_log_line(line)]
+
+        # Check if there are any logs
+        if not filtered_lines:
+            try:
+                win.addstr(inner_y, inner_x, "(no logs yet)")
+            except curses.error:
+                pass
+            return 0
+
+        # Calculate scroll position
+        total_lines = len(filtered_lines)
+        max_scroll = max(0, total_lines - available_lines)
+
+        # If auto_scroll is enabled, show most recent lines
+        if auto_scroll:
+            scroll_offset = 0
+
+        # Clamp scroll_offset to valid range
+        scroll_offset = max(0, min(scroll_offset, max_scroll))
+
+        # Calculate which lines to show
+        # scroll_offset = 0 means show most recent lines (from the end)
+        # scroll_offset > 0 means scroll up into history
+        start_idx = max(0, total_lines - available_lines - scroll_offset)
+        end_idx = total_lines - scroll_offset
+
+        lines_to_show = filtered_lines[start_idx:end_idx]
+
+        # Draw log lines
+        for i, log_line in enumerate(lines_to_show):
+            if i >= available_lines:
+                break
+            try:
+                truncated_line = truncate_string(log_line, max_line_width)
+                win.addstr(inner_y + i, inner_x, truncated_line)
+            except curses.error:
+                pass  # Line doesn't fit, skip
+
+        return total_lines
+
+    except curses.error:
+        return 0  # Window too small
+
+
 def run_tui(config: Config, stats: CrawlStats, crawler_thread: threading.Thread) -> None:
     """
     Run curses TUI in main thread, monitoring crawler in background thread.
@@ -572,6 +795,7 @@ def _tui_loop(
         curses.init_pair(4, curses.COLOR_CYAN, curses.COLOR_BLACK)
 
     scroll_offset = 0
+    auto_scroll = True  # Start with auto-scroll enabled
     spinner_frame = 0
     spinner_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -580,6 +804,7 @@ def _tui_loop(
 
     # Window objects (created on first iteration and on resize)
     windows = None
+    rects = None
 
     # Track last processed log index for error filtering
     last_log_index = 0
@@ -658,6 +883,10 @@ def _tui_loop(
                         rects["log"].x0
                     ),
                 }
+
+                # Reset scroll on resize to prevent out-of-bounds
+                scroll_offset = 0
+                auto_scroll = True
             except curses.error:
                 # Terminal too small, skip this iteration
                 time.sleep(0.1)
@@ -671,7 +900,26 @@ def _tui_loop(
             except curses.error:
                 pass
 
-        # 7. Render each window with border and content
+        # 7. Filter main log lines for display and scroll calculations
+        filtered_log_lines = [line for line in stats.log_lines if is_main_log_line(line)]
+
+        # Calculate visible log height based on Log window Rect
+        if rects is not None:
+            log_rect = rects["log"]
+            log_window_height = rect_height(log_rect)
+            # Subtract 2 for borders, get available lines for content
+            visible_log_height = max(1, log_window_height - 2)
+        else:
+            visible_log_height = 10  # Fallback
+
+        # Calculate max scroll offset based on filtered lines
+        total_filtered_lines = len(filtered_log_lines)
+        max_scroll_offset = max(0, total_filtered_lines - visible_log_height)
+
+        # Clamp scroll_offset to valid range
+        scroll_offset = max(0, min(scroll_offset, max_scroll_offset))
+
+        # 8. Render each window with border and content
         try:
             # Meta window - now with real content
             meta_win = windows["meta"]
@@ -684,30 +932,25 @@ def _tui_loop(
             inner_y, inner_x = draw_window_with_border(errors_win, "Errors", error_count)
             draw_errors_window(errors_win, inner_y, inner_x, stats)
 
-            # Queue window - still placeholder (Phase 4)
+            # Queue window - now with real content
             queue_win = windows["queue"]
             queue_size = stats.queue_size
             inner_y, inner_x = draw_window_with_border(queue_win, "Queue", queue_size)
-            try:
-                queue_win.addstr(inner_y, inner_x, "Queue window (Phase 4)")
-            except curses.error:
-                pass
+            draw_queue_window(queue_win, inner_y, inner_x, stats)
 
-            # Log window - still placeholder (Phase 4)
+            # Log window - now with real content and scrolling
             log_win = windows["log"]
-            inner_y, inner_x = draw_window_with_border(log_win, "Log")
-            try:
-                log_win.addstr(inner_y, inner_x, "Log window (Phase 4)")
-            except curses.error:
-                pass
+            log_count = len(filtered_log_lines)
+            inner_y, inner_x = draw_window_with_border(log_win, "Fetch", log_count)
+            draw_main_log_window(log_win, inner_y, inner_x, stats, scroll_offset, auto_scroll)
 
         except curses.error:
             # Rendering error, skip
             pass
 
-        # 8. Render help line
+        # 9. Render help line
         try:
-            help_text = "q:quit  p:pause  [Phase 3: Metadata + Errors]"
+            help_text = "q:quit  p:pause  ↑↓:scroll  PgUp/PgDn:page  Home/End:jump"
             if len(help_text) > width:
                 help_text = help_text[: width - 3] + "..."
 
@@ -718,14 +961,14 @@ def _tui_loop(
         except curses.error:
             pass
 
-        # 9. Show error overlay if crawler crashed
+        # 10. Show error overlay if crawler crashed
         if stats.crawler_error is not None:
             try:
                 _render_error_panel(stdscr, height, width, stats.crawler_error)
             except curses.error:
                 pass
 
-        # 10. Refresh all windows
+        # 11. Refresh all windows
         try:
             for win in windows.values():
                 try:
@@ -736,20 +979,61 @@ def _tui_loop(
         except curses.error:
             pass
 
-        # 11. Handle keyboard input
+        # 12. Handle keyboard input
         try:
             key = stdscr.getch()
             if key == ord("q") or key == ord("Q"):
                 stats.stop_requested = True
             elif key == ord("p") or key == ord("P"):
                 stats.paused = not stats.paused
+            elif key == curses.KEY_UP:
+                # Scroll up (into history)
+                scroll_offset = min(scroll_offset + 1, max_scroll_offset)
+                auto_scroll = False
+            elif key == curses.KEY_DOWN:
+                # Scroll down (toward recent)
+                scroll_offset = max(scroll_offset - 1, 0)
+                if scroll_offset == 0:
+                    auto_scroll = True
+            elif key == curses.KEY_PPAGE:  # Page Up
+                # Scroll up by half a page
+                scroll_step = max(1, visible_log_height // 2)
+                scroll_offset = min(scroll_offset + scroll_step, max_scroll_offset)
+                auto_scroll = False
+            elif key == curses.KEY_NPAGE:  # Page Down
+                # Scroll down by half a page
+                scroll_step = max(1, visible_log_height // 2)
+                scroll_offset = max(scroll_offset - scroll_step, 0)
+                if scroll_offset == 0:
+                    auto_scroll = True
+            elif key == curses.KEY_HOME:
+                # Jump to top (oldest logs)
+                scroll_offset = max_scroll_offset
+                auto_scroll = False
+            elif key == curses.KEY_END:
+                # Jump to bottom (newest logs)
+                scroll_offset = 0
+                auto_scroll = True
+            elif key == curses.KEY_MOUSE:
+                # Handle mouse events (scroll wheel)
+                try:
+                    _, _, _, _, button = curses.getmouse()
+                    if button == curses.BUTTON4_PRESSED:  # Scroll wheel up
+                        scroll_offset = min(scroll_offset + 3, max_scroll_offset)
+                        auto_scroll = False
+                    elif button == 65536:  # Scroll wheel down (on some systems)
+                        scroll_offset = max(scroll_offset - 3, 0)
+                        if scroll_offset == 0:
+                            auto_scroll = True
+                except:
+                    pass
         except:
             pass
 
-        # 12. Update spinner
+        # 13. Update spinner
         spinner_frame = (spinner_frame + 1) % len(spinner_frames)
 
-        # 13. Sleep briefly to avoid CPU spinning
+        # 14. Sleep briefly to avoid CPU spinning
         time.sleep(0.1)
 
 

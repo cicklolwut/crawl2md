@@ -48,6 +48,8 @@ class CrawlStats:
     stop_requested: bool = False
     crawler_error: Optional[str] = None
     logs_removed: int = 0  # Track number of logs removed from front of buffer
+    queue_sample: List[str] = field(default_factory=list)  # Sample of upcoming URLs
+    in_flight: List[str] = field(default_factory=list)  # Currently processing URLs
 
     def add_log(self, text: str, max_lines: int = 0) -> None:
         """Add a log line with optional rolling window.
@@ -476,6 +478,7 @@ class DocsCrawler:
             Tuple of (list of internal link URLs found on the page, success flag).
         """
         self.stats.current_url = url
+        self.stats.in_flight = [url]
         self._log(f"Fetching: {url}")
 
         try:
@@ -602,6 +605,9 @@ class DocsCrawler:
             url = self.queue.popleft()
             self.stats.queue_size = len(self.queue)
 
+            # Update queue sample (first 10 URLs)
+            self.stats.queue_sample = list(self.queue)[:10]
+
             new_links, success = self.fetch_and_save(url)
 
             if first_page:
@@ -611,6 +617,9 @@ class DocsCrawler:
             if success:
                 self.pages_processed += 1
                 self.stats.pages_processed = self.pages_processed
+
+            # Clear in_flight after processing
+            self.stats.in_flight = []
 
             for link in new_links:
                 if link not in self.visited:
