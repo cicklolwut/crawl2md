@@ -131,6 +131,14 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--scroll-lines",
+        metavar="N",
+        type=int,
+        dest="scroll_lines",
+        help="Number of lines to scroll per keypress in TUI (default: auto = half-page)",
+    )
+
+    parser.add_argument(
         "--version",
         action="version",
         version=f"docs2md {__version__}",
@@ -165,9 +173,14 @@ def main(args: Optional[List[str]] = None) -> int:
         "ui_mode": parsed.ui_mode,
         "dedupe": parsed.dedupe,
         "dedupe_scope": parsed.dedupe_scope,
+        "scroll_lines": parsed.scroll_lines,
     }
 
     config = resolve_config(cli_args)
+
+    # Clamp negative scroll_lines to 0 (auto mode)
+    if config.scroll_lines < 0:
+        config.scroll_lines = 0
 
     if not config.start_url:
         print(

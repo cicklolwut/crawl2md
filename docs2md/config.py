@@ -41,6 +41,7 @@ class Config:
     ui_mode: str = "plain"
     dedupe: bool = False
     dedupe_scope: str = "body"
+    scroll_lines: int = 0  # 0 means auto (half-page), >0 means fixed step
 
 
 def find_config_file() -> Optional[Path]:
@@ -127,6 +128,7 @@ def load_env_config() -> Dict[str, Any]:
     - DOCS2MD_UI_MODE
     - DOCS2MD_DEDUPE
     - DOCS2MD_DEDUPE_SCOPE
+    - DOCS2MD_SCROLL_LINES
 
     Returns:
         Dictionary of configuration values from environment.
@@ -183,6 +185,14 @@ def load_env_config() -> Dict[str, Any]:
 
     if "DOCS2MD_DEDUPE_SCOPE" in os.environ:
         config["dedupe_scope"] = os.environ["DOCS2MD_DEDUPE_SCOPE"]
+
+    if "DOCS2MD_SCROLL_LINES" in os.environ:
+        try:
+            scroll_lines = int(os.environ["DOCS2MD_SCROLL_LINES"])
+            if scroll_lines >= 0:  # Accept 0 or positive
+                config["scroll_lines"] = scroll_lines
+        except ValueError:
+            pass  # Ignore invalid values, keep default
 
     return config
 

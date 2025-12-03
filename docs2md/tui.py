@@ -184,15 +184,23 @@ def _tui_loop(
             elif key == ord("-") or key == ord("_"):
                 config.delay = min(10.0, config.delay + 0.1)
             elif key == curses.KEY_UP and show_logs:
-                # Scroll up by half the visible page
-                page_step = max(1, visible_log_height // 2)
+                # Compute scroll step based on configuration
+                if config.scroll_lines > 0:
+                    step = config.scroll_lines
+                else:
+                    step = max(1, visible_log_height // 2)
+                # Scroll up by step
                 max_scroll = max(0, len(stats.log_lines) - visible_log_height)
-                scroll_offset = min(scroll_offset + page_step, max_scroll)
+                scroll_offset = min(scroll_offset + step, max_scroll)
                 auto_scroll = False  # Manual scroll disables auto-scroll
             elif key == curses.KEY_DOWN and show_logs:
-                # Scroll down by half the visible page
-                page_step = max(1, visible_log_height // 2)
-                scroll_offset = max(scroll_offset - page_step, 0)
+                # Compute scroll step based on configuration
+                if config.scroll_lines > 0:
+                    step = config.scroll_lines
+                else:
+                    step = max(1, visible_log_height // 2)
+                # Scroll down by step
+                scroll_offset = max(scroll_offset - step, 0)
                 if scroll_offset == 0:
                     auto_scroll = True  # Re-enable auto-scroll when at bottom
         except:
