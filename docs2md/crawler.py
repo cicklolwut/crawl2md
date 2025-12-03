@@ -46,12 +46,17 @@ class CrawlStats:
     paused: bool = False
     stop_requested: bool = False
     crawler_error: Optional[str] = None
+    logs_removed: int = 0  # Track number of logs removed from front of buffer
 
     def add_log(self, text: str, max_lines: int = 200) -> None:
-        """Add a log line with automatic rolling window."""
+        """Add a log line with automatic rolling window.
+
+        Tracks removed logs so viewport stabilization can compensate.
+        """
         self.log_lines.append(text)
         if len(self.log_lines) > max_lines:
             self.log_lines.pop(0)
+            self.logs_removed += 1
 
 
 ASSET_EXTENSIONS = frozenset(

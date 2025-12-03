@@ -57,6 +57,14 @@ def _tui_loop(
     stdscr.nodelay(True)  # Non-blocking input
     curses.curs_set(0)  # Hide cursor
 
+    # Enable mouse support for scroll wheel
+    try:
+        curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
+        # Disable terminal's alt screen scroll mode to capture wheel events
+        stdscr.keypad(True)
+    except:
+        pass  # Mouse support optional
+
     # Initialize color pairs if colors are available
     if curses.has_colors():
         curses.start_color()
@@ -70,6 +78,7 @@ def _tui_loop(
     spinner_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
     auto_scroll = True  # Track if we should auto-scroll logs
     last_log_len = 0  # Track log count to detect new arrivals
+    last_logs_removed = 0  # Track removed logs for viewport compensation
 
     while True:
         # 1. Check if crawler finished or stop requested
@@ -120,15 +129,25 @@ def _tui_loop(
         else:
             visible_log_height = 0
 
-        # Stabilize viewport when new logs arrive while manually scrolled
+        # Stabilize viewport when logs change while manually scrolled
         total_logs = len(stats.log_lines)
-        if not auto_scroll and total_logs > last_log_len:
-            # New logs arrived while manually scrolled up
-            delta = total_logs - last_log_len
-            max_scroll = max(0, total_logs - visible_log_height)
-            scroll_offset = min(scroll_offset + delta, max_scroll)
+        if not auto_scroll:
+            # Calculate actual logs added (accounting for buffer rolling)
+            # When buffer is full, logs are removed from front and added to back
+            # We need to track BOTH to keep viewport stable
+            actual_total_logs = total_logs + stats.logs_removed
+            last_actual_total = last_log_len + last_logs_removed
+            logs_added = actual_total_logs - last_actual_total
+
+            if logs_added != 0:
+                # Adjust scroll_offset to compensate for new logs
+                scroll_offset += logs_added
+                # Clamp to valid range
+                max_scroll = max(0, total_logs - visible_log_height)
+                scroll_offset = max(0, min(scroll_offset, max_scroll))
 
         last_log_len = total_logs
+        last_logs_removed = stats.logs_removed
 
         # 4. Clear screen
         stdscr.clear()
@@ -230,6 +249,30 @@ def _tui_loop(
                 # Jump to bottom of logs
                 scroll_offset = 0
                 auto_scroll = True
+            elif key == curses.KEY_MOUSE and show_logs:
+                # Handle mouse scroll wheel
+                try:
+                    _, _, _, _, bstate = curses.getmouse()
+                    # Compute scroll step
+                    if config.scroll_lines > 0:
+                        step = config.scroll_lines
+                    else:
+                        step = max(1, visible_log_height // 2)
+
+                    # Check for scroll up (button 4) or scroll down (button 5)
+                    # BUTTON4_PRESSED = scroll up, BUTTON5_PRESSED = scroll down
+                    if bstate & curses.BUTTON4_PRESSED:
+                        # Scroll up
+                        max_scroll = max(0, len(stats.log_lines) - visible_log_height)
+                        scroll_offset = min(scroll_offset + step, max_scroll)
+                        auto_scroll = False
+                    elif bstate & curses.BUTTON5_PRESSED:
+                        # Scroll down
+                        scroll_offset = max(scroll_offset - step, 0)
+                        if scroll_offset == 0:
+                            auto_scroll = True
+                except:
+                    pass  # Ignore mouse errors
         except:
             pass
 
