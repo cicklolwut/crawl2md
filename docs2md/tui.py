@@ -203,6 +203,33 @@ def _tui_loop(
                 scroll_offset = max(scroll_offset - step, 0)
                 if scroll_offset == 0:
                     auto_scroll = True  # Re-enable auto-scroll when at bottom
+            elif key == curses.KEY_PPAGE and show_logs:
+                # Page Up (often sent by mouse scroll wheel up)
+                if config.scroll_lines > 0:
+                    step = config.scroll_lines
+                else:
+                    step = max(1, visible_log_height // 2)
+                max_scroll = max(0, len(stats.log_lines) - visible_log_height)
+                scroll_offset = min(scroll_offset + step, max_scroll)
+                auto_scroll = False  # Manual scroll disables auto-scroll
+            elif key == curses.KEY_NPAGE and show_logs:
+                # Page Down (often sent by mouse scroll wheel down)
+                if config.scroll_lines > 0:
+                    step = config.scroll_lines
+                else:
+                    step = max(1, visible_log_height // 2)
+                scroll_offset = max(scroll_offset - step, 0)
+                if scroll_offset == 0:
+                    auto_scroll = True  # Re-enable auto-scroll when at bottom
+            elif key == curses.KEY_HOME and show_logs:
+                # Jump to top of logs
+                max_scroll = max(0, len(stats.log_lines) - visible_log_height)
+                scroll_offset = max_scroll
+                auto_scroll = False
+            elif key == curses.KEY_END and show_logs:
+                # Jump to bottom of logs
+                scroll_offset = 0
+                auto_scroll = True
         except:
             pass
 
