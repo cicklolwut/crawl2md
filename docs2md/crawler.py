@@ -669,7 +669,11 @@ class DocsCrawler:
 
         soup = BeautifulSoup(response.text, "html.parser")
 
-        title = self.extract_title(soup, url)
+        # Use final URL after redirects for correct relative link resolution
+        # (servers often redirect /path to /path/ and relative hrefs expect the latter)
+        resolved_url = response.url
+
+        title = self.extract_title(soup, resolved_url)
 
         main_content = self.extract_main_html(soup)
 
@@ -699,7 +703,7 @@ class DocsCrawler:
                 for anchor in soup.find_all("a", href=True):
                     href_attr = anchor["href"]
                     href = href_attr if isinstance(href_attr, str) else str(href_attr)
-                    internal_url = self.is_internal_doc_link(href, url)
+                    internal_url = self.is_internal_doc_link(href, resolved_url)
                     if internal_url:
                         links.append(internal_url)
 
@@ -717,7 +721,7 @@ class DocsCrawler:
         for anchor in soup.find_all("a", href=True):
             href_attr = anchor["href"]
             href = href_attr if isinstance(href_attr, str) else str(href_attr)
-            internal_url = self.is_internal_doc_link(href, url)
+            internal_url = self.is_internal_doc_link(href, resolved_url)
             if internal_url:
                 links.append(internal_url)
 
