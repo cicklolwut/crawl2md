@@ -777,13 +777,16 @@ def draw_errors_window(
 
         errors_to_show = error_lines[oldest_visible_index : newest_visible_index + 1]
 
-        # Draw errors
+        # Draw errors with strict bounds checking
+        current_y = inner_y
         for i, error_line in enumerate(errors_to_show):
-            if i >= available_lines:
+            # Check both iteration limit and absolute position
+            if i >= available_lines or current_y >= height - 1:
                 break
             try:
                 truncated_line = truncate_string(error_line, max_line_width)
-                win.addstr(inner_y + i, inner_x, truncated_line)
+                win.addstr(current_y, inner_x, truncated_line)
+                current_y += 1
             except curses.error:
                 pass  # Line doesn't fit, skip
 
@@ -923,14 +926,29 @@ def draw_queue_window(
                 break
 
         # Calculate visible range
-        if auto_center and processing_index >= 0:
-            # Auto-center on processing item (keep it in middle of window)
-            center_offset = available_lines // 2
-            start_idx = max(0, processing_index - center_offset)
-            end_idx = min(total_entries, start_idx + available_lines)
-            # Adjust if we hit the end
-            if end_idx == total_entries:
-                start_idx = max(0, end_idx - available_lines)
+        if auto_center:
+            if processing_index >= 0:
+                # Auto-center on processing item (keep it in middle of window)
+                center_offset = available_lines // 2
+                start_idx = max(0, processing_index - center_offset)
+                end_idx = min(total_entries, start_idx + available_lines)
+                # Adjust if we hit the end
+                if end_idx == total_entries:
+                    start_idx = max(0, end_idx - available_lines)
+            else:
+                # No processing item - show from first queued item
+                first_queued = -1
+                for i, entry in enumerate(stats.queue_history):
+                    if entry.status == QueueStatus.QUEUED:
+                        first_queued = i
+                        break
+                if first_queued >= 0:
+                    start_idx = first_queued
+                    end_idx = min(total_entries, start_idx + available_lines)
+                else:
+                    # No queued items, show from end (most recent)
+                    start_idx = max(0, total_entries - available_lines)
+                    end_idx = total_entries
         else:
             # Manual scroll mode (scroll_offset is from top, like traditional scrolling)
             start_idx = min(scroll_offset, max(0, total_entries - available_lines))
