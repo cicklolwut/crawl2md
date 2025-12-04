@@ -1212,8 +1212,23 @@ def _tui_loop(
             # Rendering error, skip
             pass
 
-        # 9. Render help line
+        # 9. Refresh all windows using double-buffering to eliminate flicker
+        # Do this BEFORE drawing help line so help line is last thing written
         try:
+            for win in windows.values():
+                try:
+                    win.noutrefresh()
+                except curses.error:
+                    pass
+        except curses.error:
+            pass
+
+        # 10. Clear and render help line (after windows to prevent overwrite)
+        try:
+            # Clear the help line first
+            stdscr.move(help_y, 0)
+            stdscr.clrtoeol()
+
             help_text = "q:quit  p:pause  u:url  ↑/↓:scroll  PgUp/PgDn:page  h:help"
             if crawl_done:
                 help_text += "  (finished - press q to exit)"
@@ -1228,27 +1243,22 @@ def _tui_loop(
         except curses.error:
             pass
 
-        # 10. Show error overlay if crawler crashed
+        # 11. Show error overlay if crawler crashed
         if stats.crawler_error is not None:
             try:
                 _render_error_panel(stdscr, height, width, stats.crawler_error)
             except curses.error:
                 pass
 
-        # 11. Show help overlay if requested
+        # 12. Show help overlay if requested
         if show_help_overlay:
             try:
                 draw_help_overlay(stdscr, height, width)
             except curses.error:
                 pass
 
-        # 12. Refresh all windows using double-buffering to eliminate flicker
+        # 13. Final screen update
         try:
-            for win in windows.values():
-                try:
-                    win.noutrefresh()
-                except curses.error:
-                    pass
             stdscr.noutrefresh()
             curses.doupdate()  # Single screen update to eliminate flicker
         except curses.error:
