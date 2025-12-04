@@ -167,43 +167,31 @@ def strip_base_url(url: str, base: str) -> str:
         return url[len(base):] or "/"
     return url
 
-def filter_errors(entries: List[LogEntry]) -> List[str]:
-    """Filter log entries for errors only.
+def get_error_lines(stats: CrawlStats) -> List[str]:
+    """Get error log lines from pre-filtered list (O(1) access).
 
     Args:
-        entries: List of LogEntry objects
+        stats: CrawlStats object with error_logs list
 
     Returns:
         List of error message strings
     """
-    return [str(entry) for entry in entries if entry.type == LogType.ERROR]
+    return [str(entry) for entry in stats.error_logs]
 
 
-def filter_main_log(entries: List[LogEntry]) -> List[str]:
-    """Filter log entries for main log window (fetch/save/skip activity).
+def get_main_log_lines(stats: CrawlStats) -> List[str]:
+    """Get main log lines from pre-filtered list (O(1) access).
 
-    Excludes:
-    - Errors (shown in Errors window)
-    - Queue entries (shown in Queue window)
+    Main logs include: FETCH, SAVE, SKIP, INFO
+    Excludes: ERROR (in errors window), QUEUE (in queue window)
 
     Args:
-        entries: List of LogEntry objects
+        stats: CrawlStats object with main_logs list
 
     Returns:
         List of message strings for main log display
-
-    Examples:
-        LogType.FETCH -> included
-        LogType.SAVE -> included
-        LogType.SKIP -> included
-        LogType.ERROR -> excluded (goes to Errors window)
-        LogType.QUEUE -> excluded (goes to Queue window)
-        LogType.INFO -> included
     """
-    return [
-        str(entry) for entry in entries
-        if entry.type in (LogType.FETCH, LogType.SAVE, LogType.SKIP, LogType.INFO)
-    ]
+    return [str(entry) for entry in stats.main_logs]
 
 
 def truncate_string(text: str, max_length: int, suffix: str = "...") -> str:
@@ -302,15 +290,15 @@ def is_wide_layout(height: int, width: int) -> bool:
         width: Terminal width in columns
 
     Returns:
-        True if wide layout should be used (width > height * 1.2),
+        True if wide layout should be used (width > height * 1.5),
         False for narrow/square layout
 
     Examples:
-        is_wide_layout(40, 80) -> False (80 <= 40*1.2=48)
-        is_wide_layout(30, 120) -> True (120 > 30*1.2=36)
-        is_wide_layout(24, 80) -> True (80 > 24*1.2=28.8)
+        is_wide_layout(40, 80) -> True (80 > 40*1.5=60)
+        is_wide_layout(50, 80) -> False (80 <= 50*1.5=75)
+        is_wide_layout(24, 80) -> True (80 > 24*1.5=36)
     """
-    return width > height * 1.2
+    return width > height * 1.5
 
 
 def draw_window_with_border(win: "curses.window", label: str, count: int | None = None) -> Tuple[int, int]:
@@ -564,6 +552,7 @@ def draw_help_overlay(stdscr: "curses.window", height: int, width: int) -> None:
         "",
         "Controls:",
         "  p          Pause/resume crawl",
+        "  c          Re-center queue on current item",
         "  u          Toggle URL display (paths/full)",
         "  q          Quit (exit TUI)",
         "",
@@ -756,8 +745,8 @@ def draw_errors_window(
         if available_lines <= 0:
             return 0  # No room for content
 
-        # Filter error entries
-        error_lines = filter_errors(stats.log_entries)
+        # Get error entries from pre-filtered list (O(1))
+        error_lines = get_error_lines(stats)
         total_errors = len(error_lines)
 
         # Check if there are any errors
@@ -780,12 +769,15 @@ def draw_errors_window(
         # Draw errors with strict bounds checking
         current_y = inner_y
         for i, error_line in enumerate(errors_to_show):
-            # Check both iteration limit and absolute position
-            if i >= available_lines or current_y >= height - 1:
+            # Check both iteration limit and absolute position within content area
+            if i >= available_lines or current_y >= inner_y + available_lines:
                 break
             try:
-                truncated_line = truncate_string(error_line, max_line_width)
-                win.addstr(current_y, inner_x, truncated_line)
+                # Sanitize: replace newlines and control chars with spaces
+                sanitized_line = error_line.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+                truncated_line = truncate_string(sanitized_line, max_line_width)
+                # Use addnstr to strictly limit characters written
+                win.addnstr(current_y, inner_x, truncated_line, max_line_width)
                 current_y += 1
             except curses.error:
                 pass  # Line doesn't fit, skip
@@ -853,11 +845,14 @@ def draw_main_log_window(
 
         current_y = inner_y
         for line in lines_to_show:
-            if current_y >= height - 1:
+            # Check bounds to prevent writing beyond content area
+            if current_y >= inner_y + visible_log_height:
                 break
             try:
                 display = log_line_truncate_preserve_prefix(line, max_line_width, show_full_urls)
-                win.addstr(current_y, inner_x, display)
+                # Sanitize and use addnstr to prevent overflow
+                sanitized = display.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+                win.addnstr(current_y, inner_x, sanitized, max_line_width)
                 current_y += 1
             except curses.error:
                 # Skip if it doesn't fit
@@ -875,6 +870,7 @@ def draw_queue_window(
     stats: CrawlStats,
     scroll_offset: int = 0,
     auto_center: bool = True,
+    prev_processing_idx: int = -1,
 ) -> Tuple[int, int]:
     """
     Draw the queue window with status indicators and auto-centering.
@@ -892,6 +888,7 @@ def draw_queue_window(
         stats: CrawlStats object with queue_history
         scroll_offset: Manual scroll offset (overrides auto-center)
         auto_center: If True, auto-center on processing item
+        prev_processing_idx: Previous processing index for stable positioning
 
     Returns:
         Tuple of (total_entries, processing_index)
@@ -918,33 +915,59 @@ def draw_queue_window(
 
         total_entries = len(stats.queue_history)
 
-        # Find the processing item index
-        processing_index = -1
-        for i, entry in enumerate(stats.queue_history):
-            if entry.status == QueueStatus.PROCESSING:
-                processing_index = i
-                break
+        # Get processing index from cached value (O(1) instead of O(n) search)
+        processing_index = stats.processing_index
 
-        # Calculate visible range
+        # Calculate visible range with hysteresis for stable positioning
         if auto_center:
             if processing_index >= 0:
-                # Auto-center on processing item (keep it in middle of window)
-                center_offset = available_lines // 2
-                start_idx = max(0, processing_index - center_offset)
-                end_idx = min(total_entries, start_idx + available_lines)
-                # Adjust if we hit the end
-                if end_idx == total_entries:
-                    start_idx = max(0, end_idx - available_lines)
+                # Check if we should recenter (hysteresis logic)
+                should_recenter = False
+
+                if prev_processing_idx == -1:
+                    # First time seeing a processing item, center it
+                    should_recenter = True
+                elif processing_index != prev_processing_idx:
+                    # Processing index changed
+                    # Calculate current visible range based on previous position
+                    center_offset = available_lines // 2
+                    prev_start_idx = max(0, prev_processing_idx - center_offset)
+                    prev_end_idx = min(total_entries, prev_start_idx + available_lines)
+                    if prev_end_idx == total_entries:
+                        prev_start_idx = max(0, prev_end_idx - available_lines)
+
+                    # Only recenter if new processing item would be out of view
+                    if processing_index < prev_start_idx or processing_index >= prev_end_idx:
+                        should_recenter = True
+
+                if should_recenter:
+                    # Center on processing item
+                    center_offset = available_lines // 2
+                    start_idx = max(0, processing_index - center_offset)
+                    end_idx = min(total_entries, start_idx + available_lines)
+                    if end_idx == total_entries:
+                        start_idx = max(0, end_idx - available_lines)
+                else:
+                    # Keep stable position from previous frame
+                    center_offset = available_lines // 2
+                    start_idx = max(0, prev_processing_idx - center_offset)
+                    end_idx = min(total_entries, start_idx + available_lines)
+                    if end_idx == total_entries:
+                        start_idx = max(0, end_idx - available_lines)
             else:
-                # No processing item - show from first queued item
+                # No processing item - center on first queued item (same as processing)
                 first_queued = -1
                 for i, entry in enumerate(stats.queue_history):
                     if entry.status == QueueStatus.QUEUED:
                         first_queued = i
                         break
                 if first_queued >= 0:
-                    start_idx = first_queued
+                    # Center on first queued item to prevent jumping when processing completes
+                    center_offset = available_lines // 2
+                    start_idx = max(0, first_queued - center_offset)
                     end_idx = min(total_entries, start_idx + available_lines)
+                    if end_idx == total_entries:
+                        start_idx = max(0, end_idx - available_lines)
                 else:
                     # No queued items, show from end (most recent)
                     start_idx = max(0, total_entries - available_lines)
@@ -973,27 +996,29 @@ def draw_queue_window(
             symbol = symbols.get(entry.status, "?")
             url_display = format_queue_url(entry.url, max_line_width - 3)
             line = f"{symbol} {url_display}"
+            # Sanitize to remove newlines/control chars
+            line = line.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
 
             try:
-                # Apply color/attributes based on status
+                # Apply color/attributes based on status - use addnstr to prevent overflow
                 if entry.status == QueueStatus.COMPLETED:
                     # Greyed out
-                    win.addstr(current_y, inner_x, line, curses.A_DIM)
+                    win.addnstr(current_y, inner_x, line, max_line_width, curses.A_DIM)
                 elif entry.status == QueueStatus.ERROR:
                     # Red if colors available
                     if curses.has_colors():
-                        win.addstr(current_y, inner_x, line, curses.color_pair(3))
+                        win.addnstr(current_y, inner_x, line, max_line_width, curses.color_pair(3))
                     else:
-                        win.addstr(current_y, inner_x, line, curses.A_BOLD)
+                        win.addnstr(current_y, inner_x, line, max_line_width, curses.A_BOLD)
                 elif entry.status == QueueStatus.PROCESSING:
                     # Highlighted/bold
                     if curses.has_colors():
-                        win.addstr(current_y, inner_x, line, curses.color_pair(2) | curses.A_BOLD)
+                        win.addnstr(current_y, inner_x, line, max_line_width, curses.color_pair(2) | curses.A_BOLD)
                     else:
-                        win.addstr(current_y, inner_x, line, curses.A_REVERSE)
+                        win.addnstr(current_y, inner_x, line, max_line_width, curses.A_REVERSE)
                 else:  # QUEUED
                     # Normal
-                    win.addstr(current_y, inner_x, line)
+                    win.addnstr(current_y, inner_x, line, max_line_width)
 
                 current_y += 1
             except curses.error:
@@ -1017,11 +1042,21 @@ def run_tui(config: Config, stats: CrawlStats, crawler_thread: threading.Thread)
     Returns:
         None (blocks until user quits or crawler finishes)
     """
+    import sys
+    import os
+
     original_delay = config.delay
 
+    # Redirect stderr to /dev/null to prevent crawler print statements from corrupting TUI
+    original_stderr = sys.stderr
     try:
+        sys.stderr = open(os.devnull, 'w')
         curses.wrapper(lambda stdscr: _tui_loop(stdscr, config, stats, crawler_thread))
     finally:
+        # Restore stderr
+        sys.stderr.close()
+        sys.stderr = original_stderr
+
         # After TUI exits, check for speed persistence
         if config.delay != original_delay:
             _prompt_save_delay(config, original_delay)
@@ -1066,6 +1101,7 @@ def _tui_loop(
     scroll_offset_queue = 0
     auto_scroll = True  # Start with auto-scroll enabled for log window
     auto_center_queue = True  # Start with auto-center enabled for queue window
+    prev_processing_idx = -1  # Track previous processing index for stable auto-center
     spinner_frame = 0
     spinner_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -1168,6 +1204,7 @@ def _tui_loop(
                 scroll_offset_errors = 0
                 scroll_offset_queue = 0
                 auto_scroll = True
+                # Don't reset prev_processing_idx - maintain queue position across resize
                 needs_redraw = True
             except curses.error:
                 # Terminal too small, skip this iteration
@@ -1184,8 +1221,8 @@ def _tui_loop(
                 except curses.error:
                     pass
 
-        # 7. Filter main log entries for display and scroll calculations
-        filtered_log_lines = filter_main_log(stats.log_entries)
+        # 7. Get main log entries from pre-filtered list (O(1))
+        filtered_log_lines = get_main_log_lines(stats)
 
         # Calculate visible log height based on Log window Rect
         if rects is not None:
@@ -1229,8 +1266,10 @@ def _tui_loop(
             queue_size = stats.queue_size
             inner_y, inner_x = draw_window_with_border(queue_win, "Queue", queue_size)
             total_queue, processing_idx = draw_queue_window(
-                queue_win, inner_y, inner_x, stats, scroll_offset_queue, auto_center_queue
+                queue_win, inner_y, inner_x, stats, scroll_offset_queue, auto_center_queue, prev_processing_idx
             )
+            # Update previous processing index for next frame
+            prev_processing_idx = processing_idx
 
             # Calculate max scroll for queue
             if rects is not None:
@@ -1277,7 +1316,7 @@ def _tui_loop(
             stdscr.move(help_y, 0)
             stdscr.clrtoeol()
 
-            help_text = "q:quit  p:pause  u:url  ↑/↓:scroll  PgUp/PgDn:page  h:help"
+            help_text = "q:quit  p:pause  c:center  u:url  ↑/↓:scroll  h:help"
             if crawl_done:
                 help_text += "  (finished - press q to exit)"
 
@@ -1347,6 +1386,10 @@ def _tui_loop(
             elif key == ord("u") or key == ord("U"):
                 # Toggle URL display (full URLs vs paths only)
                 show_full_urls = not show_full_urls
+                needs_redraw = True
+            elif key == ord("c") or key == ord("C"):
+                # Re-enable queue auto-center (useful after manual scrolling)
+                auto_center_queue = True
                 needs_redraw = True
             elif key == curses.KEY_UP:
                 # Scroll log window up (into history)
@@ -1418,7 +1461,7 @@ def _tui_loop(
                             scroll_offset_errors = min(scroll_offset_errors + 3, max_scroll_offset_errors)
                         elif in_queue:
                             auto_center_queue = False  # Disable auto-center on manual scroll
-                            scroll_offset_queue = min(scroll_offset_queue + 3, max_scroll_offset_queue)
+                            scroll_offset_queue = max(scroll_offset_queue - 3, 0)  # Scroll up = earlier items
                         elif in_log:
                             scroll_offset_log = min(scroll_offset_log + 3, max_scroll_offset_log)
                             auto_scroll = False
@@ -1428,7 +1471,7 @@ def _tui_loop(
                             scroll_offset_errors = max(scroll_offset_errors - 3, 0)
                         elif in_queue:
                             auto_center_queue = False  # Disable auto-center on manual scroll
-                            scroll_offset_queue = max(scroll_offset_queue - 3, 0)
+                            scroll_offset_queue = min(scroll_offset_queue + 3, max_scroll_offset_queue)  # Scroll down = later items
                         elif in_log:
                             scroll_offset_log = max(scroll_offset_log - 3, 0)
                             if scroll_offset_log == 0:

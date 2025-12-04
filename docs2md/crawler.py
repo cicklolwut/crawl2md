@@ -93,12 +93,17 @@ class CrawlStats:
     queue_size: int = 0
     current_url: Optional[str] = None
     last_error: Optional[str] = None
-    log_entries: List[LogEntry] = field(default_factory=list)  # Typed log entries
+    # Optimized log storage - categorized for O(1) access
+    error_logs: List[LogEntry] = field(default_factory=list)  # ERROR entries only
+    main_logs: List[LogEntry] = field(default_factory=list)   # FETCH, SAVE, SKIP, INFO entries
+    log_entries: List[LogEntry] = field(default_factory=list)  # DEPRECATED: use error_logs/main_logs
     paused: bool = False
     stop_requested: bool = False
     crawler_error: Optional[str] = None
     logs_removed: int = 0  # Track number of logs removed from front of buffer
+    # Optimized queue tracking
     queue_history: List[QueueEntry] = field(default_factory=list)  # Complete queue history with status
+    processing_index: int = -1  # Index of currently processing item (O(1) access)
     queue_sample: List[str] = field(default_factory=list)  # DEPRECATED: kept for compatibility
     in_flight: List[str] = field(default_factory=list)  # DEPRECATED: kept for compatibility
 
@@ -112,12 +117,27 @@ class CrawlStats:
             max_lines: Maximum buffer size. 0 = unlimited, >0 = rolling buffer
 
         Tracks removed logs so viewport stabilization can compensate.
+        Routes entries to categorized lists for O(1) filtering.
         """
         entry = LogEntry(type=log_type, message=message, url=url)
+
+        # Route to appropriate categorized list(s)
+        if log_type == LogType.ERROR:
+            self.error_logs.append(entry)
+            if max_lines > 0 and len(self.error_logs) > max_lines:
+                self.error_logs.pop(0)
+                self.logs_removed += 1
+        elif log_type in {LogType.FETCH, LogType.SAVE, LogType.SKIP, LogType.INFO}:
+            self.main_logs.append(entry)
+            if max_lines > 0 and len(self.main_logs) > max_lines:
+                self.main_logs.pop(0)
+                self.logs_removed += 1
+        # Note: LogType.QUEUE entries don't go to error_logs or main_logs
+
+        # Also append to deprecated log_entries for backward compatibility
         self.log_entries.append(entry)
         if max_lines > 0 and len(self.log_entries) > max_lines:
             self.log_entries.pop(0)
-            self.logs_removed += 1
 
     def get_elapsed_time(self) -> float:
         """Get elapsed time excluding paused periods.
@@ -130,6 +150,35 @@ class CrawlStats:
             # Currently paused, subtract current pause duration
             elapsed -= (time.time() - self.pause_start)
         return max(0.0, elapsed)
+
+    def mark_processing(self, url: str) -> None:
+        """Mark a URL as currently processing and cache its index.
+
+        Args:
+            url: URL to mark as processing
+
+        Optimized to track processing_index for O(1) TUI access.
+        """
+        for i, entry in enumerate(self.queue_history):
+            if entry.url == url and entry.status == QueueStatus.QUEUED:
+                entry.status = QueueStatus.PROCESSING
+                self.processing_index = i
+                break
+
+    def mark_completed(self, url: str, success: bool) -> None:
+        """Mark currently processing URL as completed or error.
+
+        Args:
+            url: URL that finished processing
+            success: True if successful, False if error
+
+        Uses cached processing_index for O(1) update.
+        """
+        if self.processing_index >= 0 and self.processing_index < len(self.queue_history):
+            entry = self.queue_history[self.processing_index]
+            if entry.url == url and entry.status == QueueStatus.PROCESSING:
+                entry.status = QueueStatus.COMPLETED if success else QueueStatus.ERROR
+                self.processing_index = -1  # Clear processing index
 
 
 ASSET_EXTENSIONS = frozenset(
@@ -684,19 +733,13 @@ class DocsCrawler:
             # Update queue sample (all URLs for display)
             self.stats.queue_sample = list(self.queue)
 
-            # Mark URL as processing in queue history
-            for entry in self.stats.queue_history:
-                if entry.url == url and entry.status == QueueStatus.QUEUED:
-                    entry.status = QueueStatus.PROCESSING
-                    break
+            # Mark URL as processing in queue history (O(1) with cached index)
+            self.stats.mark_processing(url)
 
             new_links, success = self.fetch_and_save(url)
 
-            # Mark URL as completed or error in queue history
-            for entry in self.stats.queue_history:
-                if entry.url == url and entry.status == QueueStatus.PROCESSING:
-                    entry.status = QueueStatus.COMPLETED if success else QueueStatus.ERROR
-                    break
+            # Mark URL as completed or error in queue history (O(1) with cached index)
+            self.stats.mark_completed(url, success)
 
             if first_page:
                 start_url_success = success
