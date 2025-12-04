@@ -70,6 +70,15 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "-e",
+        "--exclude-patterns",
+        metavar="PATTERN",
+        nargs="+",
+        dest="exclude_patterns",
+        help="Exclude URLs matching these patterns (supports wildcards: *.php, /admin/*, etc.)",
+    )
+
+    parser.add_argument(
         "-d",
         "--delay",
         metavar="SECONDS",
@@ -173,6 +182,7 @@ def main(args: Optional[List[str]] = None) -> int:
         "output": parsed.output,
         "tags": parsed.tags if parsed.tags else [],
         "restrict_prefix": parsed.restrict_prefix,
+        "exclude_patterns": parsed.exclude_patterns if parsed.exclude_patterns else [],
         "delay": parsed.delay,
         "max_pages": parsed.max_pages,
         "no_frontmatter": parsed.no_frontmatter,

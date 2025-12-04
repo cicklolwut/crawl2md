@@ -33,6 +33,7 @@ class Config:
     output: str = "docs-md"
     tags: List[str] = field(default_factory=list)
     restrict_prefix: Optional[str] = None
+    exclude_patterns: List[str] = field(default_factory=list)
     delay: float = 0.3
     max_pages: Optional[int] = None
     no_frontmatter: bool = False
@@ -121,6 +122,7 @@ def load_env_config() -> Dict[str, Any]:
     - DOCS2MD_OUTPUT
     - DOCS2MD_TAGS (comma-separated)
     - DOCS2MD_RESTRICT_PREFIX
+    - DOCS2MD_EXCLUDE_PATTERNS (comma-separated)
     - DOCS2MD_DELAY
     - DOCS2MD_MAX_PAGES
     - DOCS2MD_NO_FRONTMATTER
@@ -153,6 +155,11 @@ def load_env_config() -> Dict[str, Any]:
 
     if "DOCS2MD_RESTRICT_PREFIX" in os.environ:
         config["restrict_prefix"] = os.environ["DOCS2MD_RESTRICT_PREFIX"]
+
+    if "DOCS2MD_EXCLUDE_PATTERNS" in os.environ:
+        patterns_str = os.environ["DOCS2MD_EXCLUDE_PATTERNS"].strip()
+        if patterns_str:
+            config["exclude_patterns"] = [p.strip() for p in patterns_str.split(",") if p.strip()]
 
     if "DOCS2MD_DELAY" in os.environ:
         try:
@@ -264,5 +271,8 @@ def resolve_config(cli_args: Dict[str, Any]) -> Config:
 
     if "tags" in cli_config and cli_config["tags"] == []:
         del cli_config["tags"]
+
+    if "exclude_patterns" in cli_config and cli_config["exclude_patterns"] == []:
+        del cli_config["exclude_patterns"]
 
     return merge_configs(file_config, env_config, cli_config)

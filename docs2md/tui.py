@@ -31,6 +31,7 @@ _PREFIX_RE = re.compile(r"^(\s*[A-Za-z]+:\s+)")
 # Learned at runtime from the first URLs/paths we see
 _LOG_BASE_URL: str | None = None     # e.g. "http://dnd2024.wikidot.com"
 _LOG_HOST: str | None = None         # e.g. "dnd2024.wikidot.com"
+_LOG_OUTPUT_DIR: str | None = None   # e.g. "/home/user/scraper-output"
 
 
 def _split_log_prefix(line: str) -> tuple[str, str]:
@@ -43,21 +44,52 @@ def _split_log_prefix(line: str) -> tuple[str, str]:
     return prefix, rest
 
 
+def _reformat_log_prefix(prefix: str) -> str:
+    """Reformat log prefix for consistent alignment.
+
+    Converts:
+        "Fetching: " -> " Fetching  "
+        "  Saved: "  -> " Saved     "
+        "  Skipped: " -> " Skipped   "
+        "  Queued: "  -> " Queued    "
+
+    All prefixes are aligned to the same width for visual consistency.
+    Format: 1-space padding on left, log type, padding to align to width of longest type.
+
+    Args:
+        prefix: Original prefix with optional leading spaces and trailing ": "
+
+    Returns:
+        Reformatted prefix with consistent alignment (11 chars total)
+    """
+    if not prefix:
+        return prefix
+
+    # Extract just the word (strip leading spaces and trailing ": ")
+    word = prefix.strip().rstrip(':').strip()
+
+    if not word:
+        return prefix
+
+    # Format with 1-space left padding and right-pad to width of "Fetching" + 2 spaces
+    # " Fetching  " = 1 + 8 + 2 = 11 chars total
+    return f" {word:<9}"
+
+
 def _normalize_log_rest(rest: str, show_full_urls: bool = False) -> str:
     """
     Remove base URL / base output directory from the 'rest' of a log line.
 
     Rules:
       - For HTTP(S) URLs, drop "scheme://host" and keep "/path[?query]" (unless show_full_urls=True).
-      - For filesystem paths that contain the host as a subdir,
-        drop everything up to the host so we get "/host/…/file.md".
+      - For filesystem paths, strip the output directory prefix.
       - Fallback: keep only the last few path components so the tail is visible.
 
     Args:
         rest: The part of the log line after the prefix
         show_full_urls: If True, keep full URLs; if False, strip base URL
     """
-    global _LOG_BASE_URL, _LOG_HOST
+    global _LOG_BASE_URL, _LOG_HOST, _LOG_OUTPUT_DIR
 
     s = rest.strip()
 
@@ -81,6 +113,15 @@ def _normalize_log_rest(rest: str, show_full_urls: bool = False) -> str:
             if parsed.query:
                 path += "?" + parsed.query
             return path or "/"
+
+    # Filesystem path – strip output directory if present
+    if _LOG_OUTPUT_DIR and s.startswith(_LOG_OUTPUT_DIR):
+        # Strip output dir and return relative path
+        remainder = s[len(_LOG_OUTPUT_DIR):]
+        # Ensure it starts with /
+        if remainder and not remainder.startswith("/"):
+            remainder = "/" + remainder
+        return remainder or "/"
 
     # Filesystem path containing the host – strip everything before host
     if _LOG_HOST and _LOG_HOST in s:
@@ -108,6 +149,7 @@ def log_line_truncate_preserve_prefix(line: str, max_length: int, show_full_urls
 
       - Keep the leading keyword prefix ("Saved: ", "Fetching: ", etc.).
       - Strip base URL / base output directory from the rest (unless show_full_urls=True).
+      - Always prepend "..." when normalized to show path was stripped.
       - Left-truncate the *rest* while preserving the prefix.
 
     Example (max_length=30):
@@ -123,7 +165,15 @@ def log_line_truncate_preserve_prefix(line: str, max_length: int, show_full_urls
         return ""
 
     prefix, rest = _split_log_prefix(line)
+    prefix = _reformat_log_prefix(prefix)  # Align for consistent display
+    original_rest = rest
     rest = _normalize_log_rest(rest, show_full_urls)
+
+    # If normalized (content was stripped), prepend "..." to indicate stripping
+    was_normalized = rest != original_rest
+    if was_normalized and not rest.startswith("..."):
+        rest = "..." + rest
+
     base = prefix + rest
 
     if len(base) <= max_length:
@@ -134,9 +184,17 @@ def log_line_truncate_preserve_prefix(line: str, max_length: int, show_full_urls
         return base[:max_length]
 
     # prefix + "..." + tail(rest)
-    remaining = max_length - len(prefix) - 3
-    tail = rest[-remaining:] if remaining > 0 else ""
-    return prefix + "..." + tail
+    # If already has "...", account for it
+    if rest.startswith("..."):
+        remaining = max_length - len(prefix) - 3
+        tail = rest[3:]  # Skip existing "..."
+        if len(tail) > remaining:
+            tail = tail[-remaining:]
+        return prefix + "..." + tail
+    else:
+        remaining = max_length - len(prefix) - 3
+        tail = rest[-remaining:] if remaining > 0 else ""
+        return prefix + "..." + tail
 
 
 def format_queue_url(url: str, max_length: int) -> str:
@@ -167,16 +225,90 @@ def strip_base_url(url: str, base: str) -> str:
         return url[len(base):] or "/"
     return url
 
-def get_error_lines(stats: CrawlStats) -> List[str]:
-    """Get error log lines from pre-filtered list (O(1) access).
+
+def contract_home_dir(path: str) -> str:
+    """
+    Replace home directory with ~ in a path.
+    Example:
+        "/home/user/scraper-output" -> "~/scraper-output"
+
+    Args:
+        path: Path to contract
+
+    Returns:
+        Path with home directory replaced by ~
+    """
+    from pathlib import Path
+    try:
+        home = str(Path.home())
+        if path.startswith(home):
+            return "~" + path[len(home):]
+    except Exception:
+        pass  # If we can't get home dir, just return original
+    return path
+
+
+def _format_meta_line(label: str, value: str) -> str:
+    """Format a metadata line with aligned labels.
+
+    Converts:
+        "URL", "http://..." -> " URL      http://..."
+        "Pages", "42"       -> " Pages    42"
+        "Output", "~/dir"   -> " Output   ~/dir"
+
+    All labels are aligned to the same width for visual consistency.
+    Format: 1-space padding on left, label, padding to align to width of longest label.
+
+    Args:
+        label: Label text (e.g., "URL", "Pages", "Output")
+        value: Value text to display after label
+
+    Returns:
+        Formatted string with consistent alignment (9 chars for label column)
+    """
+    # Format with 1-space left padding and right-pad to width of "Output" + 2 spaces
+    # " Output   " = 1 + 6 + 2 = 9 chars total for label column
+    return f" {label:<8}{value}"
+
+def format_error_line(error_msg: str, show_full_urls: bool = False) -> str:
+    """Format error message with type and normalized path.
+
+    Converts: "404: http://example.com/path/to/page"
+    To:       " [404]  /path/to/page"
+
+    All error types are aligned to the same width for visual consistency.
+    Format: 1-space padding on left, [error type], padding to align to width of longest type.
+
+    Args:
+        error_msg: Raw error message from crawler
+        show_full_urls: If True, show full URLs; if False, normalize paths
+
+    Returns:
+        Formatted error with aligned bracket prefix and normalized path
+    """
+    # Split on first colon to get error type and URL
+    if ": " in error_msg:
+        error_type, url = error_msg.split(": ", 1)
+        # Normalize the URL path (or keep full if requested)
+        normalized_path = _normalize_log_rest(url.strip(), show_full_urls)
+        # Format with 1-space left padding and align brackets to width of "[CONN]" + 1 space
+        # " [CONN] " = 1 + 6 + 1 = 8 chars total for error column
+        error_label = f"[{error_type.strip()}]"
+        return f" {error_label:<7}{normalized_path}"
+    # Fallback if format doesn't match
+    return error_msg
+
+
+def get_error_entries(stats: CrawlStats) -> List:
+    """Get error log entries from pre-filtered list (O(1) access).
 
     Args:
         stats: CrawlStats object with error_logs list
 
     Returns:
-        List of error message strings
+        List of LogEntry objects for errors
     """
-    return [str(entry) for entry in stats.error_logs]
+    return stats.error_logs
 
 
 def get_main_log_lines(stats: CrawlStats) -> List[str]:
@@ -442,52 +574,77 @@ def compute_layout(height: int, width: int) -> Tuple[Dict[str, Rect], int]:
     help_y = height - 1
     available_height = height - 1  # Everything except help line
 
-    # Top band for meta and errors side-by-side
-    # Meta needs 7 content lines + 2 borders = 9 rows minimum
-    # Errors should show multiple lines, use 10 rows minimum
-    # But don't take more than 1/4 of available height
-    top_band_height = min(max(10, available_height // 4), available_height // 3)
-    top_band_y1 = top_band_height - 1
-
-    # Split top band horizontally (meta on left, errors on right)
+    # Calculate mid points for layout
+    mid_y = available_height // 2
     mid_x = width // 2
 
-    meta_rect = Rect(
-        y0=0,
-        x0=0,
-        y1=top_band_y1,
-        x1=mid_x - 1
-    )
-
-    errors_rect = Rect(
-        y0=0,
-        x0=mid_x,
-        y1=top_band_y1,
-        x1=width - 1
-    )
-
-    # Remaining rows for queue and log
-    remaining_y0 = top_band_height
-    remaining_y1 = available_height - 1
-    remaining_height = remaining_y1 - remaining_y0 + 1
-
     if is_wide_layout(height, width):
-        # Wide layout: queue (left) and log (right) side-by-side
+        # Wide layout:
+        # ┌─────────┬─────────┐
+        # │  Queue  │  Meta   │  Top half
+        # │         ├─────────┤
+        # │         │ Errors  │
+        # ├─────────┴─────────┤
+        # │    Log (full)     │  Bottom half
+        # └───────────────────┘
+
+        # Top left: Queue (occupies left half of top)
         queue_rect = Rect(
-            y0=remaining_y0,
+            y0=0,
             x0=0,
-            y1=remaining_y1,
+            y1=mid_y - 1,
             x1=mid_x - 1
         )
 
-        log_rect = Rect(
-            y0=remaining_y0,
+        # Top right top: Meta (needs ~9 rows: 7 content + 2 borders)
+        meta_height = min(10, mid_y)  # At most 10 rows or half of top section
+        meta_rect = Rect(
+            y0=0,
             x0=mid_x,
-            y1=remaining_y1,
+            y1=meta_height - 1,
+            x1=width - 1
+        )
+
+        # Top right bottom: Errors (rest of top right)
+        errors_rect = Rect(
+            y0=meta_height,
+            x0=mid_x,
+            y1=mid_y - 1,
+            x1=width - 1
+        )
+
+        # Bottom: Log (full width)
+        log_rect = Rect(
+            y0=mid_y,
+            x0=0,
+            y1=available_height - 1,
             x1=width - 1
         )
     else:
-        # Narrow layout: queue (top 1/3) and log (bottom 2/3) stacked
+        # Narrow layout: everything stacked vertically
+        # Top band for meta and errors side-by-side
+        top_band_height = min(max(10, available_height // 4), available_height // 3)
+        top_band_y1 = top_band_height - 1
+
+        meta_rect = Rect(
+            y0=0,
+            x0=0,
+            y1=top_band_y1,
+            x1=mid_x - 1
+        )
+
+        errors_rect = Rect(
+            y0=0,
+            x0=mid_x,
+            y1=top_band_y1,
+            x1=width - 1
+        )
+
+        # Remaining rows for queue and log stacked
+        remaining_y0 = top_band_height
+        remaining_y1 = available_height - 1
+        remaining_height = remaining_y1 - remaining_y0 + 1
+
         queue_height = max(1, remaining_height // 3)
         queue_y1 = remaining_y0 + queue_height - 1
 
@@ -685,15 +842,17 @@ def draw_metadata_window(
         else:
             status = "Running"
 
-        # Build lines to display
+        # Build lines to display with aligned labels (9-char column)
+        output_path = contract_home_dir(config.output or 'docs-md')
         lines = [
-            f"URL: {truncate_string(config.start_url or '(none)', max_line_width - 5)}",
-            f"Pages: {stats.pages_processed}",
-            f"Errors: {stats.error_count}",
-            f"Queue: {stats.queue_size}",
-            f"Time: {elapsed:.1f}s",
-            f"Rate: {rate:.2f} p/s",
-            f"Status: {status}",
+            _format_meta_line("URL", truncate_string(config.start_url or '(none)', max_line_width - 9)),
+            _format_meta_line("Output", truncate_string(output_path, max_line_width - 9)),
+            _format_meta_line("Pages", str(stats.pages_processed)),
+            _format_meta_line("Errors", str(stats.error_count)),
+            _format_meta_line("Queue", str(stats.queue_size)),
+            _format_meta_line("Time", f"{elapsed:.1f}s"),
+            _format_meta_line("Rate", f"{rate:.2f} p/s"),
+            _format_meta_line("Status", status),
         ]
 
         # Draw lines
@@ -716,12 +875,14 @@ def draw_errors_window(
     inner_x: int,
     stats: CrawlStats,
     scroll_offset: int = 0,
+    show_full_urls: bool = False,
 ) -> int:
     """
     Draw the errors window with scrollable error messages.
 
     Displays a scrolling view of error log entries, with most recent
-    errors at the bottom (like a log tail).
+    errors at the bottom (like a log tail). Each error shows the error
+    type and URL, followed by a source line if available.
 
     Args:
         win: Curses window to draw in
@@ -729,9 +890,10 @@ def draw_errors_window(
         inner_x: X coordinate for content start
         stats: CrawlStats object with log_entries
         scroll_offset: Scroll offset from bottom (0 = newest, >0 = scrolled up)
+        show_full_urls: If True, show full URLs; if False, show normalized paths
 
     Returns:
-        Total number of error lines available
+        Total number of error lines available (including source lines)
     """
     try:
         height, width = win.getmaxyx()
@@ -746,35 +908,47 @@ def draw_errors_window(
             return 0  # No room for content
 
         # Get error entries from pre-filtered list (O(1))
-        error_lines = get_error_lines(stats)
-        total_errors = len(error_lines)
+        error_entries = get_error_entries(stats)
 
-        # Check if there are any errors
-        if total_errors == 0:
+        if not error_entries:
             try:
                 win.addstr(inner_y, inner_x, "(no errors)")
             except curses.error:
                 pass
             return 0
 
-        # Calculate which errors to show based on scroll offset
-        # scroll_offset = 0 means show newest (bottom)
-        # scroll_offset > 0 means scroll up into history
-        newest_index = total_errors - 1
+        # Build display lines (each error may have 1-2 lines: error + optional source)
+        display_lines = []
+        for entry in error_entries:
+            # Format main error line
+            error_line = format_error_line(str(entry), show_full_urls)
+            display_lines.append(error_line)
+
+            # Add source line if available
+            if entry.source_url:
+                source_display = _normalize_log_rest(entry.source_url, show_full_urls)
+                # Align with URL column (8 chars for error label, then "src: ")
+                source_line = "         src: " + source_display
+                display_lines.append(source_line)
+
+        total_lines = len(display_lines)
+
+        # Calculate which lines to show based on scroll offset
+        newest_index = total_lines - 1
         oldest_visible_index = max(0, newest_index - scroll_offset - available_lines + 1)
         newest_visible_index = newest_index - scroll_offset
 
-        errors_to_show = error_lines[oldest_visible_index : newest_visible_index + 1]
+        lines_to_show = display_lines[oldest_visible_index : newest_visible_index + 1]
 
-        # Draw errors with strict bounds checking
+        # Draw lines with strict bounds checking
         current_y = inner_y
-        for i, error_line in enumerate(errors_to_show):
+        for i, line in enumerate(lines_to_show):
             # Check both iteration limit and absolute position within content area
             if i >= available_lines or current_y >= inner_y + available_lines:
                 break
             try:
                 # Sanitize: replace newlines and control chars with spaces
-                sanitized_line = error_line.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+                sanitized_line = line.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
                 truncated_line = truncate_string(sanitized_line, max_line_width)
                 # Use addnstr to strictly limit characters written
                 win.addnstr(current_y, inner_x, truncated_line, max_line_width)
@@ -782,7 +956,7 @@ def draw_errors_window(
             except curses.error:
                 pass  # Line doesn't fit, skip
 
-        return total_errors
+        return total_lines
 
     except curses.error:
         return 0  # Window too small
@@ -1087,6 +1261,13 @@ def _tui_loop(
     except:
         pass  # Mouse support optional
 
+    # Set output directory for log path normalization
+    global _LOG_OUTPUT_DIR
+    if config.output:
+        # Expand to absolute path for reliable matching
+        from pathlib import Path
+        _LOG_OUTPUT_DIR = str(Path(config.output).expanduser().resolve())
+
     # Initialize color pairs if colors are available
     if curses.has_colors():
         curses.start_color()
@@ -1251,7 +1432,7 @@ def _tui_loop(
             errors_win = windows["errors"]
             error_count = stats.error_count
             inner_y, inner_x = draw_window_with_border(errors_win, "Errors", error_count)
-            total_errors = draw_errors_window(errors_win, inner_y, inner_x, stats, scroll_offset_errors)
+            total_errors = draw_errors_window(errors_win, inner_y, inner_x, stats, scroll_offset_errors, show_full_urls)
 
             # Calculate max scroll for errors
             if rects is not None:

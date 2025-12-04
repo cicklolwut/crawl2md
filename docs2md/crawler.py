@@ -15,6 +15,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
+from fnmatch import fnmatch
 from hashlib import sha256
 from pathlib import Path
 from typing import Deque, Dict, List, Optional, Set, Tuple, Union
@@ -45,10 +46,12 @@ class LogEntry:
         type: Classification of this log entry
         message: The log message text
         url: Optional URL associated with this log entry
+        source_url: Optional URL where this link was found (for errors)
     """
     type: LogType
     message: str
     url: Optional[str] = None
+    source_url: Optional[str] = None
 
     def __str__(self) -> str:
         """Return the message for display."""
@@ -70,9 +73,11 @@ class QueueEntry:
     Attributes:
         url: The URL being tracked
         status: Current processing status
+        source_url: The URL where this link was found (None for start URL)
     """
     url: str
     status: QueueStatus
+    source_url: Optional[str] = None
 
 
 @dataclass
@@ -107,19 +112,20 @@ class CrawlStats:
     queue_sample: List[str] = field(default_factory=list)  # DEPRECATED: kept for compatibility
     in_flight: List[str] = field(default_factory=list)  # DEPRECATED: kept for compatibility
 
-    def add_log(self, log_type: LogType, message: str, url: Optional[str] = None, max_lines: int = 0) -> None:
+    def add_log(self, log_type: LogType, message: str, url: Optional[str] = None, source_url: Optional[str] = None, max_lines: int = 0) -> None:
         """Add a typed log entry with optional rolling window.
 
         Args:
             log_type: Type classification of this log entry
             message: Log message to add
             url: Optional URL associated with this entry
+            source_url: Optional URL where this link was found (for errors)
             max_lines: Maximum buffer size. 0 = unlimited, >0 = rolling buffer
 
         Tracks removed logs so viewport stabilization can compensate.
         Routes entries to categorized lists for O(1) filtering.
         """
-        entry = LogEntry(type=log_type, message=message, url=url)
+        entry = LogEntry(type=log_type, message=message, url=url, source_url=source_url)
 
         # Route to appropriate categorized list(s)
         if log_type == LogType.ERROR:
@@ -288,16 +294,31 @@ class DocsCrawler:
             }
         )
 
-    def _log(self, log_type: LogType, message: str, url: Optional[str] = None, force: bool = False) -> None:
+    def _get_source_url(self, url: str) -> Optional[str]:
+        """Look up the source URL for a given URL from queue history.
+
+        Args:
+            url: The URL to look up
+
+        Returns:
+            The source URL where this link was found, or None if not found
+        """
+        for entry in self.stats.queue_history:
+            if entry.url == url:
+                return entry.source_url
+        return None
+
+    def _log(self, log_type: LogType, message: str, url: Optional[str] = None, source_url: Optional[str] = None, force: bool = False) -> None:
         """Log a typed message to stats and optionally print to stdout.
 
         Args:
             log_type: Classification of this log entry
             message: Log message text
             url: Optional URL associated with this entry
+            source_url: Optional URL where this link was found (for errors)
             force: Force print even if not verbose
         """
-        self.stats.add_log(log_type, message, url, max_lines=self.config.max_log_lines)
+        self.stats.add_log(log_type, message, url, source_url=source_url, max_lines=self.config.max_log_lines)
         if self.config.verbose or force:
             print(message, file=sys.stderr)
 
@@ -358,13 +379,25 @@ class DocsCrawler:
         path_lower = parsed.path.lower()
         for ext in ASSET_EXTENSIONS:
             if path_lower.endswith(ext):
-                self._log(LogType.SKIP, f"  Skipping asset: {normalized}", url=normalized)
+                self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
                 return None
 
         if self.restrict_prefix:
             if not parsed.path.startswith(self.restrict_prefix):
-                self._log(LogType.SKIP, f"  Skipping (prefix mismatch): {normalized}", url=normalized)
+                self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
                 return None
+
+        # Check exclude patterns
+        if self.config.exclude_patterns:
+            for pattern in self.config.exclude_patterns:
+                # Match against the path
+                if fnmatch(parsed.path, pattern):
+                    self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
+                    return None
+                # Also try matching the full URL for more flexibility
+                if fnmatch(normalized, pattern):
+                    self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
+                    return None
 
         return normalized
 
@@ -606,16 +639,43 @@ class DocsCrawler:
         try:
             response = self.session.get(url, timeout=30)
             response.raise_for_status()
+        except requests.exceptions.Timeout:
+            source = self._get_source_url(url)
+            self._log(LogType.ERROR, f"TIME: {url}", url=url, source_url=source, force=True)
+            self.stats.error_count += 1
+            self.stats.last_error = "Timeout"
+            return [], False
+        except requests.exceptions.ConnectionError as e:
+            source = self._get_source_url(url)
+            self._log(LogType.ERROR, f"CONN: {url}", url=url, source_url=source, force=True)
+            self.stats.error_count += 1
+            self.stats.last_error = "Connection error"
+            return [], False
+        except requests.exceptions.HTTPError as e:
+            # Extract HTTP status code from response
+            if hasattr(e, 'response') and e.response is not None:
+                status_code = getattr(e.response, 'status_code', 'HTTP')
+            else:
+                status_code = 'HTTP'
+            source = self._get_source_url(url)
+            self._log(LogType.ERROR, f"{status_code}: {url}", url=url, source_url=source, force=True)
+            self.stats.error_count += 1
+            self.stats.last_error = f"HTTP {status_code}"
+            return [], False
         except requests.RequestException as e:
-            error_msg = f"  Error fetching {url}: {e}"
-            self._log(LogType.ERROR, error_msg, url=url, force=True)
+            # Catch-all for other request errors
+            error_type = type(e).__name__.replace("Error", "").replace("Exception", "").upper()
+            if not error_type:
+                error_type = "REQ"
+            source = self._get_source_url(url)
+            self._log(LogType.ERROR, f"{error_type}: {url}", url=url, source_url=source, force=True)
             self.stats.error_count += 1
             self.stats.last_error = str(e)
             return [], False
 
         content_type = response.headers.get("Content-Type", "")
         if "text/html" not in content_type and "application/xhtml" not in content_type:
-            self._log(LogType.SKIP, f"  Skipping non-HTML content: {content_type}", url=url)
+            self._log(LogType.SKIP, f"  Skipped: {url}", url=url)
             return [], True
 
         soup = BeautifulSoup(response.text, "html.parser")
@@ -642,7 +702,7 @@ class DocsCrawler:
             if digest in self._seen_hashes:
                 existing_path = self._seen_hashes[digest]
                 self.stats.duplicates_skipped += 1
-                self._log(LogType.SKIP, f"  DUPLICATE body: {url} → same as {existing_path}", url=url)
+                self._log(LogType.SKIP, f"  Skipped: {url}", url=url)
 
                 links = []
                 for anchor in soup.find_all("a", href=True):
@@ -694,14 +754,16 @@ class DocsCrawler:
         self.visited.add(self.start_url)
         self.stats.queue_size = len(self.queue)
 
-        # Add start URL to queue history
-        self.stats.queue_history.append(QueueEntry(self.start_url, QueueStatus.QUEUED))
+        # Add start URL to queue history (no source URL for start)
+        self.stats.queue_history.append(QueueEntry(self.start_url, QueueStatus.QUEUED, source_url=None))
 
         print(f"Starting crawl from: {self.start_url}", file=sys.stderr)
         print(f"Base URL: {self.base_url}", file=sys.stderr)
         print(f"Output directory: {self.output_dir}", file=sys.stderr)
         if self.restrict_prefix:
             print(f"Restricting to prefix: {self.restrict_prefix}", file=sys.stderr)
+        if self.config.exclude_patterns:
+            print(f"Excluding patterns: {', '.join(self.config.exclude_patterns)}", file=sys.stderr)
         print("", file=sys.stderr)
 
         start_url_success = False
@@ -758,8 +820,8 @@ class DocsCrawler:
                     self.queue.append(link)
                     self.stats.queue_size = len(self.queue)
                     self._log(LogType.QUEUE, f"  Queued: {link}", url=link)
-                    # Add to queue history
-                    self.stats.queue_history.append(QueueEntry(link, QueueStatus.QUEUED))
+                    # Add to queue history with source URL (where this link was found)
+                    self.stats.queue_history.append(QueueEntry(link, QueueStatus.QUEUED, source_url=url))
 
             if self.config.delay > 0 and self.queue:
                 time.sleep(self.config.delay)
