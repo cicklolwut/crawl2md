@@ -737,7 +737,7 @@ def draw_errors_window(
         win: Curses window to draw in
         inner_y: Y coordinate for first line of content
         inner_x: X coordinate for content start
-        stats: CrawlStats object with error_lines list
+        stats: CrawlStats object with log_entries
     """
     try:
         height, width = win.getmaxyx()
@@ -751,8 +751,11 @@ def draw_errors_window(
         if available_lines <= 0:
             return  # No room for content
 
+        # Filter error entries
+        error_lines = filter_errors(stats.log_entries)
+
         # Check if there are any errors
-        if not stats.error_lines:
+        if not error_lines:
             try:
                 win.addstr(inner_y, inner_x, "(no errors)")
             except curses.error:
@@ -761,8 +764,8 @@ def draw_errors_window(
 
         # Show most recent errors (from the end of the list)
         # Most recent errors appear at the bottom
-        start_idx = max(0, len(stats.error_lines) - available_lines)
-        errors_to_show = stats.error_lines[start_idx:]
+        start_idx = max(0, len(error_lines) - available_lines)
+        errors_to_show = error_lines[start_idx:]
 
         # Draw errors
         for i, error_line in enumerate(errors_to_show):
@@ -1017,19 +1020,10 @@ def _tui_loop(
     needs_redraw = True
 
     while not user_requested_exit:
-        # 1. Filter new error lines from log
-        current_log_count = len(stats.log_lines)
+        # 1. Check for new log entries to trigger redraw
+        current_log_count = len(stats.log_entries)
         if current_log_count > last_log_index:
-            # Process new log lines
-            new_logs = stats.log_lines[last_log_index:current_log_count]
-            for log_line in new_logs:
-                if is_error_line(log_line):
-                    stats.error_lines.append(log_line)
-
-            # Trim error_lines to max size
-            if len(stats.error_lines) > max_error_lines:
-                stats.error_lines = stats.error_lines[-max_error_lines:]
-
+            # New logs arrived, trigger redraw
             last_log_index = current_log_count
             needs_redraw = True  # New data arrived, redraw
 
@@ -1429,7 +1423,7 @@ def _render_log_window(
         return
 
     # Get logs to display (most recent first, then reverse for display)
-    total_logs = len(stats.log_lines)
+    total_logs = len(stats.log_entries)
     if total_logs == 0:
         try:
             stdscr.addstr(start_y, 0, "(no logs yet)")
@@ -1443,7 +1437,7 @@ def _render_log_window(
     start_idx = max(0, total_logs - available_lines - scroll_offset)
     end_idx = total_logs - scroll_offset
 
-    logs_to_show = stats.log_lines[start_idx:end_idx]
+    logs_to_show = [str(entry) for entry in stats.log_entries[start_idx:end_idx]]
 
     # Render logs
     for i, log_line in enumerate(logs_to_show):
