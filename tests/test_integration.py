@@ -126,8 +126,10 @@ def test_curses_mode_crawler_error(tmp_path):
 
 
 def test_missing_start_url():
-    """Test error when start URL is not provided."""
-    result = main([])
+    """Test error when start URL is not provided in --no-tui mode."""
+    # With TUI enabled (default), no-args launches config form
+    # With --no-tui, no-args should error
+    result = main(["--no-tui"])
     assert result == 1
 
 

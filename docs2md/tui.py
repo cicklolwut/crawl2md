@@ -7,15 +7,94 @@ speed control, and crash handling.
 """
 
 import curses
+import os
 import select
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from .config import Config
 from .crawler import CrawlStats, LogEntry, LogType, QueueEntry, QueueStatus
+
+
+# ============================================================================
+# Config Form State and Types
+# ============================================================================
+
+
+@dataclass
+class FormField:
+    """Definition of a form field."""
+    name: str           # Internal field name (matches Config attribute)
+    label: str          # Display label
+    required: bool = False
+    field_type: str = "text"  # "text", "bool", "number"
+    placeholder: str = ""
+
+
+# Form field definitions in display order
+CONFIG_FORM_FIELDS: List[FormField] = [
+    FormField("start_url", "Start URL *", required=True, placeholder="ex: https://docs.example.com"),
+    FormField("output", "Output Dir", placeholder="default: docs-md"),
+    FormField("tags", "Tags", placeholder="ex: api,guide,reference"),
+    FormField("restrict_prefix", "Restrict Prefix", placeholder="ex: /docs"),
+    FormField("exclude_patterns", "Exclude Patterns", placeholder="ex: *.php,/admin/*"),
+    FormField("delay", "Delay (sec)", field_type="number", placeholder="default: 0.3"),
+    FormField("max_pages", "Max Pages", field_type="number", placeholder="empty = unlimited"),
+    FormField("user_agent", "User Agent", placeholder="default: docs2md/0.1.0"),
+    FormField("dedupe", "Dedupe", field_type="bool"),
+]
+
+
+@dataclass
+class ConfigFormState:
+    """State for the config form UI."""
+    field_index: int = 0                           # Currently selected field
+    values: Dict[str, str] = field(default_factory=dict)  # Field values as strings
+    edit_mode: bool = False                        # Currently editing a field
+    cursor_pos: int = 0                            # Cursor position in edit mode
+    submitted: bool = False                        # User pressed submit
+    cancelled: bool = False                        # User pressed cancel
+
+    def current_field(self) -> FormField:
+        """Get the currently selected field."""
+        return CONFIG_FORM_FIELDS[self.field_index]
+
+    def current_value(self) -> str:
+        """Get the current field's value."""
+        return self.values.get(self.current_field().name, "")
+
+    def set_current_value(self, value: str) -> None:
+        """Set the current field's value."""
+        self.values[self.current_field().name] = value
+
+    def move_up(self) -> None:
+        """Move selection up."""
+        if self.field_index > 0:
+            self.field_index -= 1
+
+    def move_down(self) -> None:
+        """Move selection down."""
+        if self.field_index < len(CONFIG_FORM_FIELDS) - 1:
+            self.field_index += 1
+
+    @classmethod
+    def from_config(cls, config: Config) -> "ConfigFormState":
+        """Initialize form state from existing config."""
+        values = {
+            "start_url": config.start_url or "",
+            "output": config.output or "docs-md",
+            "tags": ",".join(config.tags) if config.tags else "",
+            "restrict_prefix": config.restrict_prefix or "",
+            "exclude_patterns": ",".join(config.exclude_patterns) if config.exclude_patterns else "",
+            "delay": str(config.delay),
+            "max_pages": str(config.max_pages) if config.max_pages else "",
+            "user_agent": config.user_agent or "",
+            "dedupe": "yes" if config.dedupe else "no",
+        }
+        return cls(values=values)
 
 
 # ============================================================================
@@ -451,7 +530,9 @@ def draw_window_with_border(win: "curses.window", label: str, count: int | None 
         if label_x < 1:
             label_x = 1
 
-        win.addstr(0, label_x, label_text, curses.A_BOLD)
+        # Use cyan for window labels if colors available
+        label_attr = curses.color_pair(4) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
+        win.addstr(0, label_x, label_text, label_attr)
 
         return (1, 1)
 
@@ -459,7 +540,7 @@ def draw_window_with_border(win: "curses.window", label: str, count: int | None 
         return (0, 0)
 
 
-def compute_layout(height: int, width: int) -> Tuple[Dict[str, Rect], int]:
+def compute_layout(height: int, width: int) -> Tuple[Dict[str, Rect], int, int]:
     """
     Compute window layout based on terminal dimensions.
 
@@ -507,6 +588,7 @@ def compute_layout(height: int, width: int) -> Tuple[Dict[str, Rect], int]:
           - "queue": Queue status panel
           - "log": Log output panel
         - Help line y-coordinate (always height - 1)
+        - Status bar y-coordinate (always 0)
 
     Examples:
         # Narrow terminal (40 rows × 80 cols)
@@ -529,9 +611,11 @@ def compute_layout(height: int, width: int) -> Tuple[Dict[str, Rect], int]:
     height = max(10, height)
     width = max(20, width)
 
-    # Reserve bottom line for help
+    # Reserve row 0 for status bar, bottom line for help
+    status_y = 0
     help_y = height - 1
-    available_height = height - 1  # Everything except help line
+    available_height = height - 2  # Exclude status bar (top) and help line (bottom)
+    content_start_y = 1  # Windows start at row 1
 
     # Calculate mid points for layout
     mid_y = available_height // 2
@@ -549,59 +633,59 @@ def compute_layout(height: int, width: int) -> Tuple[Dict[str, Rect], int]:
 
         # Top left: Queue (occupies left half of top)
         queue_rect = Rect(
-            y0=0,
+            y0=content_start_y,
             x0=0,
-            y1=mid_y - 1,
+            y1=content_start_y + mid_y - 1,
             x1=mid_x - 1
         )
 
         # Top right top: Meta (needs ~9 rows: 7 content + 2 borders)
         meta_height = min(10, mid_y)  # At most 10 rows or half of top section
         meta_rect = Rect(
-            y0=0,
+            y0=content_start_y,
             x0=mid_x,
-            y1=meta_height - 1,
+            y1=content_start_y + meta_height - 1,
             x1=width - 1
         )
 
         # Top right bottom: Errors (rest of top right)
         errors_rect = Rect(
-            y0=meta_height,
+            y0=content_start_y + meta_height,
             x0=mid_x,
-            y1=mid_y - 1,
+            y1=content_start_y + mid_y - 1,
             x1=width - 1
         )
 
         # Bottom: Log (full width)
         log_rect = Rect(
-            y0=mid_y,
+            y0=content_start_y + mid_y,
             x0=0,
-            y1=available_height - 1,
+            y1=content_start_y + available_height - 1,
             x1=width - 1
         )
     else:
         # Narrow layout: everything stacked vertically
         # Top band for meta and errors side-by-side
         top_band_height = min(max(10, available_height // 4), available_height // 3)
-        top_band_y1 = top_band_height - 1
+        top_band_y1 = content_start_y + top_band_height - 1
 
         meta_rect = Rect(
-            y0=0,
+            y0=content_start_y,
             x0=0,
             y1=top_band_y1,
             x1=mid_x - 1
         )
 
         errors_rect = Rect(
-            y0=0,
+            y0=content_start_y,
             x0=mid_x,
             y1=top_band_y1,
             x1=width - 1
         )
 
         # Remaining rows for queue and log stacked
-        remaining_y0 = top_band_height
-        remaining_y1 = available_height - 1
+        remaining_y0 = top_band_y1 + 1
+        remaining_y1 = content_start_y + available_height - 1
         remaining_height = remaining_y1 - remaining_y0 + 1
 
         queue_height = max(1, remaining_height // 3)
@@ -636,7 +720,7 @@ def compute_layout(height: int, width: int) -> Tuple[Dict[str, Rect], int]:
         assert 0 <= rect.y0 <= rect.y1 < height, f"{name} has invalid y coords"
         assert 0 <= rect.x0 <= rect.x1 < width, f"{name} has invalid x coords"
 
-    return rects, help_y
+    return rects, help_y, status_y
 
 
 # ============================================================================
@@ -744,26 +828,193 @@ def draw_help_overlay(stdscr: "curses.window", height: int, width: int) -> None:
         pass  # Terminal too small or other error
 
 
+def draw_config_form(
+    stdscr: "curses.window",
+    height: int,
+    width: int,
+    state: ConfigFormState,
+) -> None:
+    """
+    Draw the configuration form for pre-crawl setup.
+
+    Renders a centered form with labeled fields, visual selection indicator,
+    and help line showing available keybinds.
+
+    Args:
+        stdscr: Curses window to draw in
+        height: Terminal height in rows
+        width: Terminal width in columns
+        state: Current form state
+    """
+    # Form layout constants
+    LABEL_WIDTH = 18  # Width for field labels
+    MIN_VALUE_WIDTH = 30  # Minimum width for value field
+    FORM_PADDING = 4  # Padding from edges
+
+    # Calculate form dimensions
+    form_width = min(width - FORM_PADDING * 2, LABEL_WIDTH + MIN_VALUE_WIDTH + 10)
+    form_height = len(CONFIG_FORM_FIELDS) + 6  # Fields + title + help + borders
+
+    # Center the form
+    start_x = max(FORM_PADDING, (width - form_width) // 2)
+    start_y = max(2, (height - form_height) // 2)
+
+    value_width = form_width - LABEL_WIDTH - 6  # Space for value display
+
+    try:
+        # Clear screen
+        stdscr.erase()
+
+        # Draw title
+        title = "docs2md Configuration"
+        title_x = start_x + (form_width - len(title)) // 2
+        try:
+            stdscr.addstr(start_y, title_x, title, curses.A_BOLD)
+        except curses.error:
+            pass
+
+        # Draw separator line
+        try:
+            stdscr.addstr(start_y + 1, start_x, "─" * form_width)
+        except curses.error:
+            pass
+
+        # Draw each field
+        field_start_y = start_y + 3
+        for i, form_field in enumerate(CONFIG_FORM_FIELDS):
+            y_pos = field_start_y + i
+            is_selected = (i == state.field_index)
+
+            # Get field value
+            value = state.values.get(form_field.name, "")
+
+            # Format label (right-aligned)
+            label = f"{form_field.label:>{LABEL_WIDTH}}: "
+
+            # Format value display
+            if form_field.field_type == "bool":
+                # Boolean: show [Yes] / [No] toggle
+                if value.lower() in ("yes", "true", "1"):
+                    display_value = "[Yes]  No "
+                else:
+                    display_value = " Yes  [No]"
+            else:
+                # Text/number: show value or placeholder
+                if value:
+                    display_value = value
+                else:
+                    display_value = form_field.placeholder
+
+                # Truncate if needed
+                if len(display_value) > value_width:
+                    display_value = display_value[:value_width - 3] + "..."
+
+            try:
+                # Draw label
+                label_attr = curses.A_BOLD if is_selected else curses.A_NORMAL
+                stdscr.addstr(y_pos, start_x, label, label_attr)
+
+                # Draw value
+                value_x = start_x + len(label)
+                if is_selected:
+                    if state.edit_mode:
+                        # Edit mode: show value with cursor
+                        if form_field.field_type != "bool":
+                            # Draw the value
+                            edit_value = value if value else ""
+                            # Ensure cursor is within bounds
+                            cursor_pos = min(state.cursor_pos, len(edit_value))
+
+                            # Draw text before cursor
+                            if cursor_pos > 0:
+                                stdscr.addstr(y_pos, value_x, edit_value[:cursor_pos])
+
+                            # Draw cursor position (highlighted)
+                            cursor_char = edit_value[cursor_pos] if cursor_pos < len(edit_value) else " "
+                            stdscr.addstr(y_pos, value_x + cursor_pos, cursor_char, curses.A_REVERSE)
+
+                            # Draw text after cursor
+                            if cursor_pos < len(edit_value) - 1:
+                                stdscr.addstr(y_pos, value_x + cursor_pos + 1, edit_value[cursor_pos + 1:])
+                        else:
+                            stdscr.addstr(y_pos, value_x, display_value, curses.A_REVERSE)
+                    else:
+                        # Selected but not editing: highlight the whole value area
+                        padded_value = display_value.ljust(value_width)[:value_width]
+                        stdscr.addstr(y_pos, value_x, padded_value, curses.A_REVERSE)
+                else:
+                    # Not selected
+                    if value:
+                        stdscr.addstr(y_pos, value_x, display_value)
+                    else:
+                        # Show placeholder in muted grey (A_DIM unreliable)
+                        dim_attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
+                        stdscr.addstr(y_pos, value_x, display_value, dim_attr)
+
+            except curses.error:
+                pass
+
+        # Draw separator before help
+        help_y = field_start_y + len(CONFIG_FORM_FIELDS) + 1
+        try:
+            stdscr.addstr(help_y, start_x, "─" * form_width)
+        except curses.error:
+            pass
+
+        # Draw help line
+        if state.edit_mode:
+            help_text = "Type to edit │ Enter:confirm │ Esc:cancel"
+        else:
+            help_text = "↑/↓:select │ Enter:edit │ Tab:next │ q:quit │ F10:start crawl"
+
+        help_x = start_x + (form_width - len(help_text)) // 2
+        try:
+            if curses.has_colors():
+                stdscr.addstr(help_y + 1, help_x, help_text, curses.color_pair(1))
+            else:
+                stdscr.addstr(help_y + 1, help_x, help_text)
+        except curses.error:
+            pass
+
+        # Draw bottom status with validation
+        status_y = height - 1
+        validation_error = _validate_form_state(state)
+        if validation_error:
+            status = validation_error
+            status_attr = curses.color_pair(3) if curses.has_colors() else curses.A_BOLD
+        else:
+            status = "Ready to start (F10)"
+            status_attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
+
+        try:
+            status_x = (width - len(status)) // 2
+            stdscr.addstr(status_y, status_x, status, status_attr)
+        except curses.error:
+            pass
+
+    except curses.error:
+        pass
+
+
 def draw_metadata_window(
     win: "curses.window",
     inner_y: int,
     inner_x: int,
     stats: CrawlStats,
     config: Config,
-    is_paused: bool,
-    crawl_done: bool,
 ) -> None:
     """
     Draw the metadata window with crawl statistics.
 
     Displays high-level information about the crawl:
     - Root URL (truncated if needed)
+    - Output directory
     - Pages crawled
+    - Files saved
     - Errors count
     - Queue size
     - Elapsed time
     - Pages per second rate
-    - Status (Running/Paused/Finished)
 
     Args:
         win: Curses window to draw in
@@ -771,8 +1022,6 @@ def draw_metadata_window(
         inner_x: X coordinate for content start
         stats: CrawlStats object with current statistics
         config: Config object
-        is_paused: Whether crawl is currently paused
-        crawl_done: Whether crawl has finished
     """
     try:
         height, width = win.getmaxyx()
@@ -793,25 +1042,18 @@ def draw_metadata_window(
         else:
             rate = 0.0
 
-        # Determine status
-        if crawl_done:
-            status = "Finished"
-        elif is_paused:
-            status = "Paused"
-        else:
-            status = "Running"
-
         # Build lines to display with aligned labels (9-char column)
+        # Order: URL, Output, Pages, Saved, Errors, Queue, Time, Rate
         output_path = contract_home_dir(config.output or 'docs-md')
         lines = [
             _format_meta_line("URL", truncate_string(config.start_url or '(none)', max_line_width - 9)),
             _format_meta_line("Output", truncate_string(output_path, max_line_width - 9)),
             _format_meta_line("Pages", str(stats.pages_processed)),
+            _format_meta_line("Saved", str(stats.files_saved)),
             _format_meta_line("Errors", str(stats.error_count)),
             _format_meta_line("Queue", str(stats.queue_size)),
             _format_meta_line("Time", f"{elapsed:.1f}s"),
             _format_meta_line("Rate", f"{rate:.2f} p/s"),
-            _format_meta_line("Status", status),
         ]
 
         # Draw lines
@@ -866,56 +1108,82 @@ def draw_errors_window(
         if available_lines <= 0:
             return 0  # No room for content
 
-        # Get error entries from pre-filtered list (O(1))
+        # Get warning and error entries
+        warn_entries = stats.warn_logs  # Already limited to 3 most recent
         error_entries = get_error_entries(stats)
 
-        if not error_entries:
+        if not warn_entries and not error_entries:
             try:
-                win.addstr(inner_y, inner_x, "(no errors)")
+                win.addstr(inner_y, inner_x, "(no warnings or errors)")
             except curses.error:
                 pass
             return 0
 
-        # Build display lines (each error may have 1-2 lines: error + optional source)
+        current_y = inner_y
+
+        # Draw pinned warnings at top (yellow if colors available)
+        warn_attr = curses.color_pair(2) if curses.has_colors() else curses.A_BOLD
+        for entry in warn_entries:
+            if current_y >= inner_y + available_lines:
+                break
+            try:
+                warn_line = f"WARN: {entry.message}"
+                truncated = truncate_string(warn_line, max_line_width)
+                win.addnstr(current_y, inner_x, truncated, max_line_width, warn_attr)
+                current_y += 1
+            except curses.error:
+                pass
+
+        # Add separator if we have both warnings and errors
+        if warn_entries and error_entries and current_y < inner_y + available_lines:
+            try:
+                separator = "-" * min(max_line_width, 20)
+                sep_attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
+                win.addnstr(current_y, inner_x, separator, max_line_width, sep_attr)
+                current_y += 1
+            except curses.error:
+                pass
+
+        # Calculate remaining space for errors
+        remaining_lines = (inner_y + available_lines) - current_y
+
+        if remaining_lines <= 0 or not error_entries:
+            return len(warn_entries) + (1 if warn_entries and error_entries else 0)
+
+        # Build display lines for errors
         display_lines = []
         for entry in error_entries:
-            # Format main error line
             error_line = format_error_line(str(entry), show_full_urls)
             display_lines.append(error_line)
-
-            # Add source line if available
             if entry.source_url:
                 source_display = _normalize_log_rest(entry.source_url, show_full_urls)
-                # Align with URL column (8 chars for error label, then "src: ")
                 source_line = "         src: " + source_display
                 display_lines.append(source_line)
 
-        total_lines = len(display_lines)
+        total_error_lines = len(display_lines)
 
-        # Calculate which lines to show based on scroll offset
-        newest_index = total_lines - 1
-        oldest_visible_index = max(0, newest_index - scroll_offset - available_lines + 1)
+        # Calculate which error lines to show based on scroll offset
+        newest_index = total_error_lines - 1
+        oldest_visible_index = max(0, newest_index - scroll_offset - remaining_lines + 1)
         newest_visible_index = newest_index - scroll_offset
 
         lines_to_show = display_lines[oldest_visible_index : newest_visible_index + 1]
 
-        # Draw lines with strict bounds checking
-        current_y = inner_y
-        for i, line in enumerate(lines_to_show):
-            # Check both iteration limit and absolute position within content area
-            if i >= available_lines or current_y >= inner_y + available_lines:
+        # Draw error lines
+        for line in lines_to_show:
+            if current_y >= inner_y + available_lines:
                 break
             try:
-                # Sanitize: replace newlines and control chars with spaces
                 sanitized_line = line.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
                 truncated_line = truncate_string(sanitized_line, max_line_width)
-                # Use addnstr to strictly limit characters written
                 win.addnstr(current_y, inner_x, truncated_line, max_line_width)
                 current_y += 1
             except curses.error:
-                pass  # Line doesn't fit, skip
+                pass
 
-        return total_lines
+        # Return total lines for scroll calculation
+        pinned_lines = len(warn_entries) + (1 if warn_entries and error_entries else 0)
+        return pinned_lines + total_error_lines
 
     except curses.error:
         return 0  # Window too small
@@ -977,14 +1245,34 @@ def draw_main_log_window(
         ]
 
         current_y = inner_y
+        # Use red color for skip reasons, fallback to dim if no colors
+        reason_attr = curses.color_pair(3) if curses.has_colors() else curses.A_DIM
+
         for line in lines_to_show:
             # Check bounds to prevent writing beyond content area
             if current_y >= inner_y + visible_log_height:
                 break
             try:
                 display = log_line_truncate_preserve_prefix(line, max_line_width, show_full_urls)
-                # Sanitize and use addnstr to prevent overflow
+                # Sanitize
                 sanitized = display.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+
+                # Check for skip reason to render in red
+                # Pattern: " Skipped   .../path (reason)" - note: colon removed by _reformat_log_prefix
+                if " Skipped " in sanitized and sanitized.endswith(")"):
+                    # Find the reason part
+                    paren_start = sanitized.rfind(" (")
+                    if paren_start > 0:
+                        main_part = sanitized[:paren_start]
+                        reason_part = sanitized[paren_start:]
+                        win.addnstr(current_y, inner_x, main_part, max_line_width)
+                        # Render reason in red at end
+                        reason_x = inner_x + len(main_part)
+                        if reason_x < inner_x + max_line_width:
+                            win.addnstr(current_y, reason_x, reason_part, max_line_width - len(main_part), reason_attr)
+                        current_y += 1
+                        continue
+
                 win.addnstr(current_y, inner_x, sanitized, max_line_width)
                 current_y += 1
             except curses.error:
@@ -1115,6 +1403,7 @@ def draw_queue_window(
         # Status symbols
         symbols = {
             QueueStatus.COMPLETED: "✓",
+            QueueStatus.SKIPPED: "→",
             QueueStatus.ERROR: "✗",
             QueueStatus.PROCESSING: "▶",
             QueueStatus.QUEUED: "·",
@@ -1135,8 +1424,13 @@ def draw_queue_window(
             try:
                 # Apply color/attributes based on status - use addnstr to prevent overflow
                 if entry.status == QueueStatus.COMPLETED:
-                    # Greyed out
-                    win.addnstr(current_y, inner_x, line, max_line_width, curses.A_DIM)
+                    # Muted (saved successfully) - use grey color, A_DIM unreliable
+                    attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
+                    win.addnstr(current_y, inner_x, line, max_line_width, attr)
+                elif entry.status == QueueStatus.SKIPPED:
+                    # Muted (bypassed - non-HTML, duplicate, etc.)
+                    attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
+                    win.addnstr(current_y, inner_x, line, max_line_width, attr)
                 elif entry.status == QueueStatus.ERROR:
                     # Red if colors available
                     if curses.has_colors():
@@ -1161,6 +1455,293 @@ def draw_queue_window(
 
     except curses.error:
         return 0, -1  # Window too small
+
+
+# ============================================================================
+# Config Form TUI
+# ============================================================================
+
+
+def run_config_tui(config: Config) -> Optional[Config]:
+    """
+    Run the config form TUI for pre-crawl configuration.
+
+    Displays an interactive form allowing the user to configure all crawl
+    settings before starting. Returns a configured Config object on submit,
+    or None if the user cancels.
+
+    Args:
+        config: Initial configuration with defaults
+
+    Returns:
+        Configured Config object if user submits, None if cancelled
+    """
+    import os
+
+    # Redirect stderr during TUI
+    original_stderr = sys.stderr
+    try:
+        sys.stderr = open(os.devnull, 'w')
+        result = curses.wrapper(lambda stdscr: _config_form_loop(stdscr, config))
+        return result
+    finally:
+        sys.stderr.close()
+        sys.stderr = original_stderr
+
+
+def _validate_form_state(state: ConfigFormState) -> Optional[str]:
+    """
+    Validate form state before submission.
+
+    Args:
+        state: Current form state
+
+    Returns:
+        Error message string if validation fails, None if valid
+    """
+    start_url = state.values.get("start_url", "").strip()
+
+    if not start_url:
+        return "Start URL is required"
+
+    # Check URL format
+    if not (start_url.startswith("http://") or start_url.startswith("https://")):
+        return "URL must start with http:// or https://"
+
+    return None
+
+
+def _config_form_loop(stdscr: "curses.window", config: Config) -> Optional[Config]:
+    """
+    Main config form loop.
+
+    Args:
+        stdscr: Curses screen
+        config: Initial configuration
+
+    Returns:
+        Configured Config object if submitted, None if cancelled
+    """
+    stdscr.nodelay(False)  # Blocking input for form
+    curses.curs_set(0)  # Hide cursor
+    stdscr.keypad(True)  # Enable special keys
+
+    # Initialize color pairs if available (use terminal default background)
+    if curses.has_colors():
+        curses.start_color()
+        curses.use_default_colors()  # Enable -1 for terminal default
+        curses.init_pair(1, curses.COLOR_GREEN, -1)
+        curses.init_pair(2, curses.COLOR_YELLOW, -1)
+        curses.init_pair(3, curses.COLOR_RED, -1)
+        # Dim/grey fallback - A_DIM often not in sgr capability
+        term_colors = curses.tigetnum('colors')
+        if term_colors >= 256:
+            curses.init_pair(5, 102, -1)  # muted grey from 256 palette
+        elif term_colors >= 16:
+            curses.init_pair(5, 8, -1)    # bright black
+        else:
+            curses.init_pair(5, curses.COLOR_WHITE, -1)  # fallback
+
+    # Initialize form state from config
+    state = ConfigFormState.from_config(config)
+
+    # Track pre-edit value for cancel
+    pre_edit_value = ""
+
+    while True:
+        # Get terminal size
+        try:
+            height, width = stdscr.getmaxyx()
+        except curses.error:
+            time.sleep(0.1)
+            continue
+
+        # Draw the form
+        draw_config_form(stdscr, height, width, state)
+
+        # Refresh screen
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+
+        # Check for exit conditions
+        if state.submitted:
+            return _build_config_from_state(config, state)
+        if state.cancelled:
+            return None
+
+        # Get input
+        try:
+            key = stdscr.getch()
+        except curses.error:
+            continue
+        except KeyboardInterrupt:
+            # Ctrl+C - exit gracefully
+            return None
+
+        current_field = state.current_field()
+
+        if state.edit_mode:
+            # Handle edit mode input
+            _handle_edit_mode_input(state, key)
+        else:
+            # Handle navigation mode input
+            if key == ord('q') or key == ord('Q'):
+                # Quit
+                state.cancelled = True
+            elif key == curses.KEY_F10 or key == 274:  # F10
+                # Submit form only if validation passes
+                if _validate_form_state(state) is None:
+                    state.submitted = True
+            elif key == curses.KEY_UP or key == ord('k'):
+                # Move up
+                state.move_up()
+            elif key == curses.KEY_DOWN or key == ord('j'):
+                # Move down
+                state.move_down()
+            elif key == ord('\t'):  # Tab
+                # Next field
+                state.move_down()
+            elif key == 353:  # Shift+Tab (KEY_BTAB)
+                # Previous field
+                state.move_up()
+            elif key == ord('\n') or key == curses.KEY_ENTER or key == 10:
+                # Enter: edit or toggle
+                if current_field.field_type == "bool":
+                    # Toggle boolean
+                    current_val = state.values.get(current_field.name, "no")
+                    if current_val.lower() in ("yes", "true", "1"):
+                        state.values[current_field.name] = "no"
+                    else:
+                        state.values[current_field.name] = "yes"
+                else:
+                    # Enter edit mode
+                    state.edit_mode = True
+                    pre_edit_value = state.current_value()
+                    state.cursor_pos = len(pre_edit_value)
+            elif key == ord(' '):
+                # Space: toggle boolean fields
+                if current_field.field_type == "bool":
+                    current_val = state.values.get(current_field.name, "no")
+                    if current_val.lower() in ("yes", "true", "1"):
+                        state.values[current_field.name] = "no"
+                    else:
+                        state.values[current_field.name] = "yes"
+            elif key == 27:  # Escape
+                # Exit
+                state.cancelled = True
+
+
+def _handle_edit_mode_input(state: ConfigFormState, key: int) -> None:
+    """
+    Handle keyboard input when in edit mode.
+
+    Args:
+        state: Current form state
+        key: Key code pressed
+    """
+    current_value = state.current_value()
+
+    if key == 27:  # Escape - cancel edit
+        state.edit_mode = False
+        # Value is already in state, so nothing to restore unless we track pre-edit
+    elif key == ord('\n') or key == curses.KEY_ENTER or key == 10:
+        # Confirm edit
+        state.edit_mode = False
+    elif key == curses.KEY_LEFT:
+        # Move cursor left
+        if state.cursor_pos > 0:
+            state.cursor_pos -= 1
+    elif key == curses.KEY_RIGHT:
+        # Move cursor right
+        if state.cursor_pos < len(current_value):
+            state.cursor_pos += 1
+    elif key == curses.KEY_HOME:
+        # Move to start
+        state.cursor_pos = 0
+    elif key == curses.KEY_END:
+        # Move to end
+        state.cursor_pos = len(current_value)
+    elif key == curses.KEY_BACKSPACE or key == 127 or key == 8:
+        # Backspace - delete char before cursor
+        if state.cursor_pos > 0:
+            new_value = current_value[:state.cursor_pos - 1] + current_value[state.cursor_pos:]
+            state.set_current_value(new_value)
+            state.cursor_pos -= 1
+    elif key == curses.KEY_DC or key == 330:
+        # Delete - delete char at cursor
+        if state.cursor_pos < len(current_value):
+            new_value = current_value[:state.cursor_pos] + current_value[state.cursor_pos + 1:]
+            state.set_current_value(new_value)
+    elif 32 <= key <= 126:  # Printable ASCII
+        # Insert character at cursor
+        char = chr(key)
+        new_value = current_value[:state.cursor_pos] + char + current_value[state.cursor_pos:]
+        state.set_current_value(new_value)
+        state.cursor_pos += 1
+
+
+def _build_config_from_state(base_config: Config, state: ConfigFormState) -> Config:
+    """
+    Build a Config object from form state.
+
+    Args:
+        base_config: Base config with defaults
+        state: Form state with user values
+
+    Returns:
+        New Config object with form values applied
+    """
+    # Start with a copy of base config values
+    values = state.values
+
+    # Parse tags (comma-separated)
+    tags_str = values.get("tags", "").strip()
+    tags = [t.strip() for t in tags_str.split(",") if t.strip()] if tags_str else []
+
+    # Parse exclude patterns (comma-separated)
+    patterns_str = values.get("exclude_patterns", "").strip()
+    exclude_patterns = [p.strip() for p in patterns_str.split(",") if p.strip()] if patterns_str else []
+
+    # Parse delay
+    try:
+        delay = float(values.get("delay", "0.3"))
+        if delay < 0:
+            delay = 0.3
+    except ValueError:
+        delay = 0.3
+
+    # Parse max_pages
+    max_pages_str = values.get("max_pages", "").strip()
+    try:
+        max_pages = int(max_pages_str) if max_pages_str else None
+        if max_pages is not None and max_pages <= 0:
+            max_pages = None
+    except ValueError:
+        max_pages = None
+
+    # Parse dedupe
+    dedupe_val = values.get("dedupe", "no").lower()
+    dedupe = dedupe_val in ("yes", "true", "1")
+
+    return Config(
+        start_url=values.get("start_url", "").strip() or None,
+        base_url=base_config.base_url,  # Keep base_url from original
+        output=os.path.expanduser(values.get("output", "").strip()) or "docs-md",
+        tags=tags,
+        restrict_prefix=values.get("restrict_prefix", "").strip() or None,
+        exclude_patterns=exclude_patterns,
+        delay=delay,
+        max_pages=max_pages,
+        no_frontmatter=base_config.no_frontmatter,
+        user_agent=values.get("user_agent", "").strip() or base_config.user_agent,
+        verbose=base_config.verbose,
+        no_tui=False,  # Config form is TUI, so TUI is enabled
+        dedupe=dedupe,
+        scroll_lines=base_config.scroll_lines,
+        max_log_lines=base_config.max_log_lines,
+    )
 
 
 def run_tui(config: Config, stats: CrawlStats, crawler_thread: threading.Thread) -> None:
@@ -1227,13 +1808,22 @@ def _tui_loop(
         from pathlib import Path
         _LOG_OUTPUT_DIR = str(Path(config.output).expanduser().resolve())
 
-    # Initialize color pairs if colors are available
+    # Initialize color pairs if colors are available (use terminal default background)
     if curses.has_colors():
         curses.start_color()
-        curses.init_pair(1, curses.COLOR_GREEN, curses.COLOR_BLACK)
-        curses.init_pair(2, curses.COLOR_YELLOW, curses.COLOR_BLACK)
-        curses.init_pair(3, curses.COLOR_RED, curses.COLOR_BLACK)
-        curses.init_pair(4, curses.COLOR_CYAN, curses.COLOR_BLACK)
+        curses.use_default_colors()  # Enable -1 for terminal default
+        curses.init_pair(1, curses.COLOR_GREEN, -1)
+        curses.init_pair(2, curses.COLOR_YELLOW, -1)
+        curses.init_pair(3, curses.COLOR_RED, -1)
+        curses.init_pair(4, curses.COLOR_CYAN, -1)
+        # Dim/grey fallback - A_DIM often not in sgr capability
+        term_colors = curses.tigetnum('colors')
+        if term_colors >= 256:
+            curses.init_pair(5, 102, -1)  # muted grey from 256 palette
+        elif term_colors >= 16:
+            curses.init_pair(5, 8, -1)    # bright black
+        else:
+            curses.init_pair(5, curses.COLOR_WHITE, -1)  # fallback
 
     # Scroll state for each window
     scroll_offset_log = 0
@@ -1279,10 +1869,12 @@ def _tui_loop(
         # Check if crawler has finished (thread is dead and no error)
         if not crawler_thread.is_alive() and stats.crawler_error is None:
             crawl_done = True
+            stats.mark_crawl_finished()  # Freeze timer
 
         # Also consider finished if stop was requested and thread is dead
         if stats.stop_requested and not crawler_thread.is_alive():
             crawl_done = True
+            stats.mark_crawl_finished()  # Freeze timer
 
         is_paused = stats.paused
 
@@ -1308,7 +1900,7 @@ def _tui_loop(
             stdscr.clear()
 
             # Compute layout
-            rects, help_y = compute_layout(height, width)
+            rects, help_y, status_y = compute_layout(height, width)
 
             # Create subwindows for each panel
             try:
@@ -1385,12 +1977,18 @@ def _tui_loop(
             # Meta window - now with real content
             meta_win = windows["meta"]
             inner_y, inner_x = draw_window_with_border(meta_win, "Meta", stats.pages_processed)
-            draw_metadata_window(meta_win, inner_y, inner_x, stats, config, is_paused, crawl_done)
+            draw_metadata_window(meta_win, inner_y, inner_x, stats, config)
 
-            # Errors window - scrollable
+            # Errors window - scrollable (shows warnings pinned at top)
             errors_win = windows["errors"]
-            error_count = stats.error_count
-            inner_y, inner_x = draw_window_with_border(errors_win, "Errors", error_count)
+            # Build label showing warn/error counts
+            if stats.warn_count > 0 and stats.error_count > 0:
+                errors_label = f"Warn:{stats.warn_count}/Err:{stats.error_count}"
+            elif stats.warn_count > 0:
+                errors_label = f"Warn:{stats.warn_count}"
+            else:
+                errors_label = f"Errors:{stats.error_count}"
+            inner_y, inner_x = draw_window_with_border(errors_win, errors_label, None)
             total_errors = draw_errors_window(errors_win, inner_y, inner_x, stats, scroll_offset_errors, show_full_urls)
 
             # Calculate max scroll for errors
@@ -1467,6 +2065,27 @@ def _tui_loop(
                 stdscr.addstr(help_y, 0, help_text, curses.color_pair(1))
             else:
                 stdscr.addstr(help_y, 0, help_text, curses.A_REVERSE)
+        except curses.error:
+            pass
+
+        # 10b. Show status bar at row 0
+        try:
+            # Clear status bar row first to remove any previous background
+            stdscr.move(status_y, 0)
+            stdscr.clrtoeol()
+
+            if stats.paused and not crawl_done:
+                # Yellow solid bar for PAUSED
+                _render_status_bar(stdscr, status_y, width, "⏸ PAUSED - Press p to resume", 2)
+            elif crawl_done and stats.crawler_error is None:
+                # Green solid bar for COMPLETE
+                _render_status_bar(stdscr, status_y, width, "✓ CRAWL COMPLETE - Press q to exit", 1)
+            else:
+                # Cyan text (no solid bar) for Running
+                running_text = "Running"
+                text_x = (width - len(running_text)) // 2
+                attr = curses.color_pair(4) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
+                stdscr.addstr(status_y, text_x, running_text, attr)
         except curses.error:
             pass
 
@@ -1631,57 +2250,28 @@ def _tui_loop(
 
 
 def _render_status_bar(
-    stdscr: "curses.window",
-    y: int,
-    width: int,
-    stats: CrawlStats,
-    config: Config,
-    spinner_char: str,
-    warning: bool,
+    stdscr: "curses.window", y: int, width: int, text: str, color_pair_num: int = 0
 ) -> None:
     """
-    Render the status bar with metrics and spinner.
+    Render a full-width status bar with solid background.
 
     Args:
         stdscr: Curses window
         y: Y position
         width: Terminal width
-        stats: Stats object
-        config: Config object
-        spinner_char: Current spinner character
-        warning: Whether to show small terminal warning
+        text: Status text to display (will be centered)
+        color_pair_num: Color pair number (1=green, 2=yellow, 3=red, 0=default)
     """
-    # Calculate elapsed time (pause-aware)
-    elapsed = stats.get_elapsed_time()
-    if elapsed < 3600:
-        elapsed_str = time.strftime("%M:%S", time.gmtime(elapsed))
-    else:
-        elapsed_str = time.strftime("%H:%M:%S", time.gmtime(elapsed))
-
-    # Build status line
-    status = (
-        f"[{spinner_char}] "
-        f"Pages: {stats.pages_processed} | "
-        f"Saved: {stats.files_saved} | "
-        f"Dups: {stats.duplicates_skipped} | "
-        f"Errors: {stats.error_count} | "
-        f"Queue: {stats.queue_size} | "
-        f"Elapsed: {elapsed_str} | "
-        f"Speed: {config.delay:.1f}s"
-    )
-
-    if warning:
-        status += " | terminal too small for full view; resize to enable logs"
-
-    # Truncate to fit width
-    if len(status) > width:
-        status = status[: width - 3] + "..."
+    # Create full-width padded string
+    padded_text = text.center(width)[:width]
 
     try:
-        if curses.has_colors():
-            stdscr.addstr(y, 0, status, curses.color_pair(4) | curses.A_BOLD)
-        else:
-            stdscr.addstr(y, 0, status, curses.A_BOLD)
+        # Always use A_REVERSE for solid bar effect
+        # Add color on top if specified
+        attr = curses.A_REVERSE | curses.A_BOLD
+        if curses.has_colors() and color_pair_num > 0:
+            attr |= curses.color_pair(color_pair_num)
+        stdscr.addstr(y, 0, padded_text, attr)
     except curses.error:
         pass
 

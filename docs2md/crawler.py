@@ -35,6 +35,7 @@ class LogType(Enum):
     SKIP = "skip"
     QUEUE = "queue"
     ERROR = "error"
+    WARN = "warn"
     INFO = "info"
 
 
@@ -63,6 +64,7 @@ class QueueStatus(Enum):
     QUEUED = "queued"
     PROCESSING = "processing"
     COMPLETED = "completed"
+    SKIPPED = "skipped"
     ERROR = "error"
 
 
@@ -94,15 +96,19 @@ class CrawlStats:
     pages_processed: int = 0
     files_saved: int = 0
     error_count: int = 0
+    warn_count: int = 0
     duplicates_skipped: int = 0
     queue_size: int = 0
     current_url: Optional[str] = None
     last_error: Optional[str] = None
     error_logs: List[LogEntry] = field(default_factory=list)
+    warn_logs: List[LogEntry] = field(default_factory=list)
     main_logs: List[LogEntry] = field(default_factory=list)
     log_entries: List[LogEntry] = field(default_factory=list)
     paused: bool = False
     stop_requested: bool = False
+    completed: bool = False
+    completion_time: Optional[float] = None
     crawler_error: Optional[str] = None
     logs_removed: int = 0
     queue_history: List[QueueEntry] = field(default_factory=list)
@@ -126,10 +132,17 @@ class CrawlStats:
         entry = LogEntry(type=log_type, message=message, url=url, source_url=source_url)
 
         if log_type == LogType.ERROR:
+            # Note: error_count is incremented by crawler before logging
             self.error_logs.append(entry)
             if max_lines > 0 and len(self.error_logs) > max_lines:
                 self.error_logs.pop(0)
                 self.logs_removed += 1
+        elif log_type == LogType.WARN:
+            self.warn_count += 1
+            self.warn_logs.append(entry)
+            # Keep only top 3 warnings for pinned display
+            if len(self.warn_logs) > 3:
+                self.warn_logs.pop(0)
         elif log_type in {LogType.FETCH, LogType.SAVE, LogType.SKIP, LogType.INFO}:
             self.main_logs.append(entry)
             if max_lines > 0 and len(self.main_logs) > max_lines:
@@ -144,12 +157,21 @@ class CrawlStats:
         """Get elapsed time excluding paused periods.
 
         Returns:
-            Elapsed time in seconds, not counting time spent paused
+            Elapsed time in seconds, not counting time spent paused.
+            Timer freezes when crawl completes.
         """
-        elapsed = time.time() - self.start_time - self.pause_time
+        # Use completion_time if crawl is done, otherwise current time
+        end_time = self.completion_time if self.completion_time else time.time()
+        elapsed = end_time - self.start_time - self.pause_time
         if self.pause_start is not None:
-            elapsed -= (time.time() - self.pause_start)
+            elapsed -= (end_time - self.pause_start)
         return max(0.0, elapsed)
+
+    def mark_crawl_finished(self) -> None:
+        """Mark crawl as finished and freeze the timer."""
+        if not self.completed:
+            self.completed = True
+            self.completion_time = time.time()
 
     def mark_processing(self, url: str) -> None:
         """Mark a URL as currently processing and cache its index.
@@ -165,19 +187,25 @@ class CrawlStats:
                 self.processing_index = i
                 break
 
-    def mark_completed(self, url: str, success: bool) -> None:
-        """Mark currently processing URL as completed or error.
+    def mark_completed(self, url: str, success: bool, skipped: bool = False) -> None:
+        """Mark currently processing URL as completed, skipped, or error.
 
         Args:
             url: URL that finished processing
             success: True if successful, False if error
+            skipped: True if URL was skipped (bypassed without saving)
 
         Uses cached processing_index for O(1) update.
         """
         if self.processing_index >= 0 and self.processing_index < len(self.queue_history):
             entry = self.queue_history[self.processing_index]
             if entry.url == url and entry.status == QueueStatus.PROCESSING:
-                entry.status = QueueStatus.COMPLETED if success else QueueStatus.ERROR
+                if not success:
+                    entry.status = QueueStatus.ERROR
+                elif skipped:
+                    entry.status = QueueStatus.SKIPPED
+                else:
+                    entry.status = QueueStatus.COMPLETED
                 self.processing_index = -1
 
 
@@ -276,6 +304,8 @@ class DocsCrawler:
 
         self.stats = CrawlStats()
         self._seen_hashes: Dict[str, Path] = {}
+        self._skip_counts: Dict[str, int] = {}  # Track repeated skips per URL
+        self._skip_log_threshold = 3  # Suppress skip logs after this many repeats
 
         self.session = requests.Session()
         self.session.headers.update(
@@ -312,6 +342,24 @@ class DocsCrawler:
             source_url: Optional URL where this link was found (for errors)
             force: Force print even if not verbose
         """
+        # Suppress repeated skip messages for the same URL
+        if log_type == LogType.SKIP and url:
+            self._skip_counts[url] = self._skip_counts.get(url, 0) + 1
+            count = self._skip_counts[url]
+            if count == self._skip_log_threshold:
+                # Log a warning that we're suppressing this URL
+                # Extract just the path for cleaner display
+                parsed = urlparse(url)
+                short_url = parsed.path or url
+                self.stats.add_log(
+                    LogType.WARN,
+                    f"Suppressing repeated skips: {short_url}",
+                    url=url,
+                    max_lines=self.config.max_log_lines
+                )
+            if count >= self._skip_log_threshold:
+                return  # Don't log this skip - already warned about it
+
         self.stats.add_log(log_type, message, url, source_url=source_url, max_lines=self.config.max_log_lines)
         if self.config.verbose or force:
             print(message, file=sys.stderr)
@@ -373,21 +421,21 @@ class DocsCrawler:
         path_lower = parsed.path.lower()
         for ext in ASSET_EXTENSIONS:
             if path_lower.endswith(ext):
-                self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
+                self._log(LogType.SKIP, f"  Skipped: {normalized} (asset)", url=normalized)
                 return None
 
         if self.restrict_prefix:
             if not parsed.path.startswith(self.restrict_prefix):
-                self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
+                self._log(LogType.SKIP, f"  Skipped: {normalized} (prefix)", url=normalized)
                 return None
 
         if self.config.exclude_patterns:
             for pattern in self.config.exclude_patterns:
                 if fnmatch(parsed.path, pattern):
-                    self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
+                    self._log(LogType.SKIP, f"  Skipped: {normalized} (excluded)", url=normalized)
                     return None
                 if fnmatch(normalized, pattern):
-                    self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
+                    self._log(LogType.SKIP, f"  Skipped: {normalized} (excluded)", url=normalized)
                     return None
 
         return normalized
@@ -613,7 +661,7 @@ class DocsCrawler:
         body_lines = lines[closing_index + 1 :]
         return "\n".join(body_lines).strip()
 
-    def fetch_and_save(self, url: str) -> Tuple[List[str], bool]:
+    def fetch_and_save(self, url: str) -> Tuple[List[str], bool, bool]:
         """
         Fetch a page, convert to Markdown, save to file, and extract links.
 
@@ -621,7 +669,8 @@ class DocsCrawler:
             url: URL to fetch and process.
 
         Returns:
-            Tuple of (list of internal link URLs found on the page, success flag).
+            Tuple of (list of internal link URLs found, success flag, skipped flag).
+            skipped=True means URL was processed but not saved (e.g., non-HTML, dedupe).
         """
         self.stats.current_url = url
         self.stats.in_flight = [url]
@@ -635,13 +684,13 @@ class DocsCrawler:
             self._log(LogType.ERROR, f"TIME: {url}", url=url, source_url=source, force=True)
             self.stats.error_count += 1
             self.stats.last_error = "Timeout"
-            return [], False
+            return [], False, False
         except requests.exceptions.ConnectionError as e:
             source = self._get_source_url(url)
             self._log(LogType.ERROR, f"CONN: {url}", url=url, source_url=source, force=True)
             self.stats.error_count += 1
             self.stats.last_error = "Connection error"
-            return [], False
+            return [], False, False
         except requests.exceptions.HTTPError as e:
             if hasattr(e, 'response') and e.response is not None:
                 status_code = getattr(e.response, 'status_code', 'HTTP')
@@ -651,7 +700,7 @@ class DocsCrawler:
             self._log(LogType.ERROR, f"{status_code}: {url}", url=url, source_url=source, force=True)
             self.stats.error_count += 1
             self.stats.last_error = f"HTTP {status_code}"
-            return [], False
+            return [], False, False
         except requests.RequestException as e:
             error_type = type(e).__name__.replace("Error", "").replace("Exception", "").upper()
             if not error_type:
@@ -660,12 +709,12 @@ class DocsCrawler:
             self._log(LogType.ERROR, f"{error_type}: {url}", url=url, source_url=source, force=True)
             self.stats.error_count += 1
             self.stats.last_error = str(e)
-            return [], False
+            return [], False, False
 
         content_type = response.headers.get("Content-Type", "")
         if "text/html" not in content_type and "application/xhtml" not in content_type:
             self._log(LogType.SKIP, f"  Skipped: {url}", url=url)
-            return [], True
+            return [], True, True  # skipped: non-HTML content
 
         soup = BeautifulSoup(response.text, "html.parser")
 
@@ -697,7 +746,7 @@ class DocsCrawler:
             if digest in self._seen_hashes:
                 existing_path = self._seen_hashes[digest]
                 self.stats.duplicates_skipped += 1
-                self._log(LogType.SKIP, f"  Skipped: {url}", url=url)
+                self._log(LogType.SKIP, f"  Skipped: {url} (dupe)", url=url)
 
                 links = []
                 for anchor in soup.find_all("a", href=True):
@@ -707,7 +756,7 @@ class DocsCrawler:
                     if internal_url:
                         links.append(internal_url)
 
-                return links, True
+                return links, True, True  # skipped: duplicate content
             else:
                 self._seen_hashes[digest] = output_path
 
@@ -725,7 +774,7 @@ class DocsCrawler:
             if internal_url:
                 links.append(internal_url)
 
-        return links, True
+        return links, True, False  # not skipped: actually saved
 
     def crawl(self) -> Tuple[int, bool]:
         """
@@ -788,9 +837,9 @@ class DocsCrawler:
 
             self.stats.mark_processing(url)
 
-            new_links, success = self.fetch_and_save(url)
+            new_links, success, skipped = self.fetch_and_save(url)
 
-            self.stats.mark_completed(url, success)
+            self.stats.mark_completed(url, success, skipped=skipped)
 
             if first_page:
                 start_url_success = success

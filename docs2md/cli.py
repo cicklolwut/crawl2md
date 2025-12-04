@@ -194,13 +194,29 @@ def main(args: Optional[List[str]] = None) -> int:
     if config.max_log_lines < 0:
         config.max_log_lines = 0
 
+    # Handle no-args launch: show config form if TUI enabled and no start_url
     if not config.start_url:
-        print(
-            "Error: Starting URL is required. "
-            "Provide via --start, DOCS2MD_START_URL, or config file.",
-            file=sys.stderr,
-        )
-        return 1
+        if config.no_tui:
+            # Plain CLI mode requires start_url
+            print(
+                "Error: Starting URL is required. "
+                "Provide via --start, DOCS2MD_START_URL, or config file.",
+                file=sys.stderr,
+            )
+            return 1
+        else:
+            # TUI mode: show config form
+            from .tui import run_config_tui
+
+            new_config = run_config_tui(config)
+            if new_config is None:
+                # User cancelled
+                return 0
+            if not new_config.start_url:
+                # Form submitted but still no URL (shouldn't happen, but be safe)
+                print("Error: No start URL provided.", file=sys.stderr)
+                return 1
+            config = new_config
 
     try:
         crawler = DocsCrawler(config)
