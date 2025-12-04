@@ -78,7 +78,7 @@ class CrawlStats:
     stop_requested: bool = False
     crawler_error: Optional[str] = None
     logs_removed: int = 0  # Track number of logs removed from front of buffer
-    queue_sample: List[str] = field(default_factory=list)  # Sample of upcoming URLs
+    queue_sample: List[str] = field(default_factory=list)  # All upcoming URLs in queue
     in_flight: List[str] = field(default_factory=list)  # Currently processing URLs
 
     def add_log(self, log_type: LogType, message: str, url: Optional[str] = None, max_lines: int = 0) -> None:
@@ -657,8 +657,8 @@ class DocsCrawler:
             url = self.queue.popleft()
             self.stats.queue_size = len(self.queue)
 
-            # Update queue sample (first 100 URLs for display)
-            self.stats.queue_sample = list(self.queue)[:100]
+            # Update queue sample (all URLs for display)
+            self.stats.queue_sample = list(self.queue)
 
             new_links, success = self.fetch_and_save(url)
 
