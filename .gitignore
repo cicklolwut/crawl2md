@@ -1,6 +1,4 @@
 # Claude Code artifacts
-prompts/
-reviews/
 
 # Python
 __pycache__/
