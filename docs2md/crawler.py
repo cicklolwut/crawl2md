@@ -657,8 +657,8 @@ class DocsCrawler:
             url = self.queue.popleft()
             self.stats.queue_size = len(self.queue)
 
-            # Update queue sample (first 10 URLs)
-            self.stats.queue_sample = list(self.queue)[:10]
+            # Update queue sample (first 100 URLs for display)
+            self.stats.queue_sample = list(self.queue)[:100]
 
             new_links, success = self.fetch_and_save(url)
 

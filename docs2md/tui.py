@@ -726,9 +726,10 @@ def draw_errors_window(
     inner_y: int,
     inner_x: int,
     stats: CrawlStats,
-) -> None:
+    scroll_offset: int = 0,
+) -> int:
     """
-    Draw the errors window with recent error messages.
+    Draw the errors window with scrollable error messages.
 
     Displays a scrolling view of error log entries, with most recent
     errors at the bottom (like a log tail).
@@ -738,34 +739,43 @@ def draw_errors_window(
         inner_y: Y coordinate for first line of content
         inner_x: X coordinate for content start
         stats: CrawlStats object with log_entries
+        scroll_offset: Scroll offset from bottom (0 = newest, >0 = scrolled up)
+
+    Returns:
+        Total number of error lines available
     """
     try:
         height, width = win.getmaxyx()
         max_line_width = width - inner_x - 1  # Leave room for right border
 
         if max_line_width < 10:
-            return  # Window too narrow
+            return 0  # Window too narrow
 
         available_lines = height - inner_y - 1  # Leave room for bottom border
 
         if available_lines <= 0:
-            return  # No room for content
+            return 0  # No room for content
 
         # Filter error entries
         error_lines = filter_errors(stats.log_entries)
+        total_errors = len(error_lines)
 
         # Check if there are any errors
-        if not error_lines:
+        if total_errors == 0:
             try:
                 win.addstr(inner_y, inner_x, "(no errors)")
             except curses.error:
                 pass
-            return
+            return 0
 
-        # Show most recent errors (from the end of the list)
-        # Most recent errors appear at the bottom
-        start_idx = max(0, len(error_lines) - available_lines)
-        errors_to_show = error_lines[start_idx:]
+        # Calculate which errors to show based on scroll offset
+        # scroll_offset = 0 means show newest (bottom)
+        # scroll_offset > 0 means scroll up into history
+        newest_index = total_errors - 1
+        oldest_visible_index = max(0, newest_index - scroll_offset - available_lines + 1)
+        newest_visible_index = newest_index - scroll_offset
+
+        errors_to_show = error_lines[oldest_visible_index : newest_visible_index + 1]
 
         # Draw errors
         for i, error_line in enumerate(errors_to_show):
@@ -777,8 +787,10 @@ def draw_errors_window(
             except curses.error:
                 pass  # Line doesn't fit, skip
 
+        return total_errors
+
     except curses.error:
-        pass  # Window too small
+        return 0  # Window too small
 
 
 def draw_main_log_window(
@@ -858,83 +870,94 @@ def draw_queue_window(
     inner_y: int,
     inner_x: int,
     stats: CrawlStats,
-) -> None:
+    scroll_offset: int = 0,
+) -> int:
     """
-    Draw the queue window with queue state information.
+    Draw the queue window with scrollable queue state information.
 
     Displays:
-    - Total queue length
     - Currently processing URLs (in_flight)
-    - Sample of upcoming URLs (truncated to fit)
+    - Sample of upcoming URLs (scrollable)
 
     Args:
         win: Curses window to draw in
         inner_y: Y coordinate for first line of content
         inner_x: X coordinate for content start
         stats: CrawlStats object with queue information
+        scroll_offset: Scroll offset from bottom (0 = newest, >0 = scrolled up)
+
+    Returns:
+        Total number of queue lines available
     """
     try:
         height, width = win.getmaxyx()
         max_line_width = width - inner_x - 1  # Leave room for right border
 
         if max_line_width < 10:
-            return  # Window too narrow
+            return 0  # Window too narrow
 
         available_lines = height - inner_y - 1  # Leave room for bottom border
 
         if available_lines <= 0:
-            return  # No room for content
-
-        current_y = inner_y
+            return 0  # No room for content
 
         # Check if queue is empty
         if stats.queue_size == 0 and not stats.in_flight:
             try:
-                win.addstr(current_y, inner_x, "Queue empty")
+                win.addstr(inner_y, inner_x, "Queue empty")
             except curses.error:
                 pass
-            return
+            return 0
 
-        # Show in-flight URLs with inline count
+        # Build complete list of queue entries to display
+        queue_entries = []
+
+        # Add in-flight URLs
         if stats.in_flight:
             for i, url in enumerate(stats.in_flight):
-                if current_y >= inner_y + available_lines:
-                    break
-                try:
-                    # First in-flight URL gets "Processing:" prefix
-                    if i == 0:
-                        prefix = f"Processing: "
-                        url_display = prefix + format_queue_url(url, max_line_width - len(prefix))
-                    else:
-                        url_display = "  " + format_queue_url(url, max_line_width - 2)
-                    win.addstr(current_y, inner_x, url_display)
-                    current_y += 1
-                except curses.error:
-                    pass
+                if i == 0:
+                    prefix = f"Processing: "
+                    queue_entries.append(prefix + format_queue_url(url, max_line_width - len(prefix)))
+                else:
+                    queue_entries.append("  " + format_queue_url(url, max_line_width - 2))
 
-            # Separator after in-flight section
-            if current_y < inner_y + available_lines:
-                try:
-                    separator = "---"
-                    win.addstr(current_y, inner_x, separator)
-                    current_y += 1
-                except curses.error:
-                    pass
+            # Add separator
+            queue_entries.append("---")
 
-        # Show sample of upcoming URLs
-        if stats.queue_sample and current_y < inner_y + available_lines:
+        # Add queued URLs
+        if stats.queue_sample:
             for url in stats.queue_sample:
-                if current_y >= inner_y + available_lines:
-                    break
-                try:
-                    url_display = "  " + format_queue_url(url, max_line_width - 2)
-                    win.addstr(current_y, inner_x, url_display)
-                    current_y += 1
-                except curses.error:
-                    pass
+                queue_entries.append("  " + format_queue_url(url, max_line_width - 2))
+
+        total_entries = len(queue_entries)
+
+        if total_entries == 0:
+            return 0
+
+        # Calculate which entries to show based on scroll offset
+        # scroll_offset = 0 means show newest (bottom)
+        # scroll_offset > 0 means scroll up into history
+        newest_index = total_entries - 1
+        oldest_visible_index = max(0, newest_index - scroll_offset - available_lines + 1)
+        newest_visible_index = newest_index - scroll_offset
+
+        entries_to_show = queue_entries[oldest_visible_index : newest_visible_index + 1]
+
+        # Draw entries
+        current_y = inner_y
+        for entry in entries_to_show:
+            if current_y >= inner_y + available_lines:
+                break
+            try:
+                win.addstr(current_y, inner_x, entry)
+                current_y += 1
+            except curses.error:
+                pass
+
+        return total_entries
 
     except curses.error:
-        pass  # Window too small
+        return 0  # Window too small
 
 
 def run_tui(config: Config, stats: CrawlStats, crawler_thread: threading.Thread) -> None:
@@ -992,8 +1015,11 @@ def _tui_loop(
         curses.init_pair(3, curses.COLOR_RED, curses.COLOR_BLACK)
         curses.init_pair(4, curses.COLOR_CYAN, curses.COLOR_BLACK)
 
-    scroll_offset = 0
-    auto_scroll = True  # Start with auto-scroll enabled
+    # Scroll state for each window
+    scroll_offset_log = 0
+    scroll_offset_errors = 0
+    scroll_offset_queue = 0
+    auto_scroll = True  # Start with auto-scroll enabled for log window
     spinner_frame = 0
     spinner_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -1091,8 +1117,10 @@ def _tui_loop(
                     ),
                 }
 
-                # Reset scroll on resize to prevent out-of-bounds
-                scroll_offset = 0
+                # Reset all scroll offsets on resize to prevent out-of-bounds
+                scroll_offset_log = 0
+                scroll_offset_errors = 0
+                scroll_offset_queue = 0
                 auto_scroll = True
                 needs_redraw = True
             except curses.error:
@@ -1124,12 +1152,12 @@ def _tui_loop(
         else:
             visible_log_height = 10  # Fallback
 
-        # Calculate max scroll offset based on filtered lines
+        # Calculate max scroll offset for log window
         total_filtered_lines = len(filtered_log_lines)
-        max_scroll_offset = max(0, total_filtered_lines - visible_log_height)
+        max_scroll_offset_log = max(0, total_filtered_lines - visible_log_height)
 
-        # Clamp scroll_offset to valid range
-        scroll_offset = max(0, min(scroll_offset, max_scroll_offset))
+        # Clamp scroll offsets to valid ranges
+        scroll_offset_log = max(0, min(scroll_offset_log, max_scroll_offset_log))
 
         # 8. Render each window with border and content
         try:
@@ -1138,19 +1166,35 @@ def _tui_loop(
             inner_y, inner_x = draw_window_with_border(meta_win, "Meta", stats.pages_processed)
             draw_metadata_window(meta_win, inner_y, inner_x, stats, config, is_paused, crawl_done)
 
-            # Errors window - now with real content
+            # Errors window - scrollable
             errors_win = windows["errors"]
             error_count = stats.error_count
             inner_y, inner_x = draw_window_with_border(errors_win, "Errors", error_count)
-            draw_errors_window(errors_win, inner_y, inner_x, stats)
+            total_errors = draw_errors_window(errors_win, inner_y, inner_x, stats, scroll_offset_errors)
 
-            # Queue window - now with real content
+            # Calculate max scroll for errors
+            if rects is not None:
+                errors_rect = rects["errors"]
+                errors_height = rect_height(errors_rect)
+                visible_errors_height = max(1, errors_height - 2)
+                max_scroll_offset_errors = max(0, total_errors - visible_errors_height)
+                scroll_offset_errors = max(0, min(scroll_offset_errors, max_scroll_offset_errors))
+
+            # Queue window - scrollable
             queue_win = windows["queue"]
             queue_size = stats.queue_size
             inner_y, inner_x = draw_window_with_border(queue_win, "Queue", queue_size)
-            draw_queue_window(queue_win, inner_y, inner_x, stats)
+            total_queue = draw_queue_window(queue_win, inner_y, inner_x, stats, scroll_offset_queue)
 
-            # Log window - now with real content and scrolling
+            # Calculate max scroll for queue
+            if rects is not None:
+                queue_rect = rects["queue"]
+                queue_height = rect_height(queue_rect)
+                visible_queue_height = max(1, queue_height - 2)
+                max_scroll_offset_queue = max(0, total_queue - visible_queue_height)
+                scroll_offset_queue = max(0, min(scroll_offset_queue, max_scroll_offset_queue))
+
+            # Log window - scrollable
             log_win = windows["log"]
             log_count = len(filtered_log_lines)
             inner_y, inner_x = draw_window_with_border(log_win, "Fetch", log_count)
@@ -1159,7 +1203,7 @@ def _tui_loop(
                 inner_y,
                 inner_x,
                 filtered_log_lines,
-                scroll_offset,
+                scroll_offset_log,
                 visible_log_height,
                 show_full_urls,
             )
@@ -1247,53 +1291,88 @@ def _tui_loop(
                 show_full_urls = not show_full_urls
                 needs_redraw = True
             elif key == curses.KEY_UP:
-                # Scroll up (into history)
-                scroll_offset = min(scroll_offset + 1, max_scroll_offset)
+                # Scroll log window up (into history)
+                scroll_offset_log = min(scroll_offset_log + 1, max_scroll_offset_log)
                 auto_scroll = False
                 needs_redraw = True
             elif key == curses.KEY_DOWN:
-                # Scroll down (toward recent)
-                scroll_offset = max(scroll_offset - 1, 0)
-                if scroll_offset == 0:
+                # Scroll log window down (toward recent)
+                scroll_offset_log = max(scroll_offset_log - 1, 0)
+                if scroll_offset_log == 0:
                     auto_scroll = True
                 needs_redraw = True
             elif key == curses.KEY_PPAGE:  # Page Up
-                # Scroll up by half a page
+                # Scroll log window up by half a page
                 scroll_step = max(1, visible_log_height // 2)
-                scroll_offset = min(scroll_offset + scroll_step, max_scroll_offset)
+                scroll_offset_log = min(scroll_offset_log + scroll_step, max_scroll_offset_log)
                 auto_scroll = False
                 needs_redraw = True
             elif key == curses.KEY_NPAGE:  # Page Down
-                # Scroll down by half a page
+                # Scroll log window down by half a page
                 scroll_step = max(1, visible_log_height // 2)
-                scroll_offset = max(scroll_offset - scroll_step, 0)
-                if scroll_offset == 0:
+                scroll_offset_log = max(scroll_offset_log - scroll_step, 0)
+                if scroll_offset_log == 0:
                     auto_scroll = True
                 needs_redraw = True
             elif key == curses.KEY_HOME:
-                # Jump to top (oldest logs)
-                scroll_offset = max_scroll_offset
+                # Jump log window to top (oldest logs)
+                scroll_offset_log = max_scroll_offset_log
                 auto_scroll = False
                 needs_redraw = True
             elif key == curses.KEY_END:
-                # Jump to bottom (newest logs)
-                scroll_offset = 0
+                # Jump log window to bottom (newest logs)
+                scroll_offset_log = 0
                 auto_scroll = True
                 needs_redraw = True
             elif key == curses.KEY_MOUSE:
-                # Handle mouse events (scroll wheel)
+                # Handle mouse events (scroll wheel) - route to appropriate window
                 try:
-                    _, _, _, _, button = curses.getmouse()
+                    _, mouse_x, mouse_y, _, button = curses.getmouse()
+
+                    # Determine which window the mouse is in
+                    in_errors = False
+                    in_queue = False
+                    in_log = False
+
+                    if rects is not None:
+                        # Check if mouse is in errors window
+                        err_rect = rects["errors"]
+                        if (err_rect.y0 <= mouse_y <= err_rect.y1 and
+                            err_rect.x0 <= mouse_x <= err_rect.x1):
+                            in_errors = True
+
+                        # Check if mouse is in queue window
+                        queue_rect = rects["queue"]
+                        if (queue_rect.y0 <= mouse_y <= queue_rect.y1 and
+                            queue_rect.x0 <= mouse_x <= queue_rect.x1):
+                            in_queue = True
+
+                        # Check if mouse is in log window
+                        log_rect = rects["log"]
+                        if (log_rect.y0 <= mouse_y <= log_rect.y1 and
+                            log_rect.x0 <= mouse_x <= log_rect.x1):
+                            in_log = True
+
                     # BUTTON4_PRESSED is scroll up (into history)
                     # On different systems, scroll down can be BUTTON5_PRESSED or 2097152
                     if button == curses.BUTTON4_PRESSED:  # Scroll wheel up
-                        scroll_offset = min(scroll_offset + 3, max_scroll_offset)
-                        auto_scroll = False
+                        if in_errors:
+                            scroll_offset_errors = min(scroll_offset_errors + 3, max_scroll_offset_errors)
+                        elif in_queue:
+                            scroll_offset_queue = min(scroll_offset_queue + 3, max_scroll_offset_queue)
+                        elif in_log:
+                            scroll_offset_log = min(scroll_offset_log + 3, max_scroll_offset_log)
+                            auto_scroll = False
                         needs_redraw = True
                     elif button == 2097152 or button == getattr(curses, 'BUTTON5_PRESSED', 2097152):  # Scroll wheel down
-                        scroll_offset = max(scroll_offset - 3, 0)
-                        if scroll_offset == 0:
-                            auto_scroll = True
+                        if in_errors:
+                            scroll_offset_errors = max(scroll_offset_errors - 3, 0)
+                        elif in_queue:
+                            scroll_offset_queue = max(scroll_offset_queue - 3, 0)
+                        elif in_log:
+                            scroll_offset_log = max(scroll_offset_log - 3, 0)
+                            if scroll_offset_log == 0:
+                                auto_scroll = True
                         needs_redraw = True
                 except:
                     pass
