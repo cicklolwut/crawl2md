@@ -924,7 +924,7 @@ def draw_queue_window(
 
         # Calculate visible range
         if auto_center and processing_index >= 0:
-            # Auto-center on processing item
+            # Auto-center on processing item (keep it in middle of window)
             center_offset = available_lines // 2
             start_idx = max(0, processing_index - center_offset)
             end_idx = min(total_entries, start_idx + available_lines)
@@ -932,8 +932,8 @@ def draw_queue_window(
             if end_idx == total_entries:
                 start_idx = max(0, end_idx - available_lines)
         else:
-            # Manual scroll mode
-            start_idx = scroll_offset
+            # Manual scroll mode (scroll_offset is from top, like traditional scrolling)
+            start_idx = min(scroll_offset, max(0, total_entries - available_lines))
             end_idx = min(total_entries, start_idx + available_lines)
 
         entries_to_show = stats.queue_history[start_idx:end_idx]
@@ -1156,12 +1156,10 @@ def _tui_loop(
                 time.sleep(0.1)
                 continue
 
-        # 6. Clear windows and stdscr only if needed (on redraw)
+        # 6. Clear windows only if needed (on redraw)
+        # Don't erase stdscr - it causes the help line to scroll up
+        # Windows are subwindows of stdscr, so erasing them is sufficient
         if needs_redraw:
-            try:
-                stdscr.erase()  # Clear main screen to prevent content accumulation
-            except curses.error:
-                pass
             for win in windows.values():
                 try:
                     win.erase()  # Use erase() instead of clear() to avoid flicker
