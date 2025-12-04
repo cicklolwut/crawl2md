@@ -55,6 +55,26 @@ class LogEntry:
         return self.message
 
 
+class QueueStatus(Enum):
+    """Status of a URL in the queue history."""
+    QUEUED = "queued"        # Waiting to be processed
+    PROCESSING = "processing"  # Currently being processed
+    COMPLETED = "completed"   # Successfully processed
+    ERROR = "error"          # Failed with error
+
+
+@dataclass
+class QueueEntry:
+    """A URL in the queue with its processing status.
+
+    Attributes:
+        url: The URL being tracked
+        status: Current processing status
+    """
+    url: str
+    status: QueueStatus
+
+
 @dataclass
 class CrawlStats:
     """Real-time statistics for monitoring crawl progress.
@@ -78,8 +98,9 @@ class CrawlStats:
     stop_requested: bool = False
     crawler_error: Optional[str] = None
     logs_removed: int = 0  # Track number of logs removed from front of buffer
-    queue_sample: List[str] = field(default_factory=list)  # All upcoming URLs in queue
-    in_flight: List[str] = field(default_factory=list)  # Currently processing URLs
+    queue_history: List[QueueEntry] = field(default_factory=list)  # Complete queue history with status
+    queue_sample: List[str] = field(default_factory=list)  # DEPRECATED: kept for compatibility
+    in_flight: List[str] = field(default_factory=list)  # DEPRECATED: kept for compatibility
 
     def add_log(self, log_type: LogType, message: str, url: Optional[str] = None, max_lines: int = 0) -> None:
         """Add a typed log entry with optional rolling window.
@@ -624,6 +645,9 @@ class DocsCrawler:
         self.visited.add(self.start_url)
         self.stats.queue_size = len(self.queue)
 
+        # Add start URL to queue history
+        self.stats.queue_history.append(QueueEntry(self.start_url, QueueStatus.QUEUED))
+
         print(f"Starting crawl from: {self.start_url}", file=sys.stderr)
         print(f"Base URL: {self.base_url}", file=sys.stderr)
         print(f"Output directory: {self.output_dir}", file=sys.stderr)
@@ -660,7 +684,19 @@ class DocsCrawler:
             # Update queue sample (all URLs for display)
             self.stats.queue_sample = list(self.queue)
 
+            # Mark URL as processing in queue history
+            for entry in self.stats.queue_history:
+                if entry.url == url and entry.status == QueueStatus.QUEUED:
+                    entry.status = QueueStatus.PROCESSING
+                    break
+
             new_links, success = self.fetch_and_save(url)
+
+            # Mark URL as completed or error in queue history
+            for entry in self.stats.queue_history:
+                if entry.url == url and entry.status == QueueStatus.PROCESSING:
+                    entry.status = QueueStatus.COMPLETED if success else QueueStatus.ERROR
+                    break
 
             if first_page:
                 start_url_success = success
@@ -679,6 +715,8 @@ class DocsCrawler:
                     self.queue.append(link)
                     self.stats.queue_size = len(self.queue)
                     self._log(LogType.QUEUE, f"  Queued: {link}", url=link)
+                    # Add to queue history
+                    self.stats.queue_history.append(QueueEntry(link, QueueStatus.QUEUED))
 
             if self.config.delay > 0 and self.queue:
                 time.sleep(self.config.delay)

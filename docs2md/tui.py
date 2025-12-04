@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from .config import Config
-from .crawler import CrawlStats, LogEntry, LogType
+from .crawler import CrawlStats, LogEntry, LogType, QueueEntry, QueueStatus
 
 
 # ============================================================================
@@ -871,93 +871,120 @@ def draw_queue_window(
     inner_x: int,
     stats: CrawlStats,
     scroll_offset: int = 0,
-) -> int:
+    auto_center: bool = True,
+) -> Tuple[int, int]:
     """
-    Draw the queue window with scrollable queue state information.
+    Draw the queue window with status indicators and auto-centering.
 
-    Displays:
-    - Currently processing URLs (in_flight)
-    - Sample of upcoming URLs (scrollable)
+    Displays queue history with status:
+    - ✓ (completed) - greyed out
+    - ✗ (error) - red
+    - ▶ (processing) - highlighted, auto-centered
+    - · (queued) - normal
 
     Args:
         win: Curses window to draw in
         inner_y: Y coordinate for first line of content
         inner_x: X coordinate for content start
-        stats: CrawlStats object with queue information
-        scroll_offset: Scroll offset from bottom (0 = newest, >0 = scrolled up)
+        stats: CrawlStats object with queue_history
+        scroll_offset: Manual scroll offset (overrides auto-center)
+        auto_center: If True, auto-center on processing item
 
     Returns:
-        Total number of queue lines available
+        Tuple of (total_entries, processing_index)
     """
     try:
         height, width = win.getmaxyx()
         max_line_width = width - inner_x - 1  # Leave room for right border
 
         if max_line_width < 10:
-            return 0  # Window too narrow
+            return 0, -1  # Window too narrow
 
         available_lines = height - inner_y - 1  # Leave room for bottom border
 
         if available_lines <= 0:
-            return 0  # No room for content
+            return 0, -1  # No room for content
 
-        # Check if queue is empty
-        if stats.queue_size == 0 and not stats.in_flight:
+        # Check if queue history is empty
+        if not stats.queue_history:
             try:
-                win.addstr(inner_y, inner_x, "Queue empty")
+                win.addstr(inner_y, inner_x, "No queue entries yet")
             except curses.error:
                 pass
-            return 0
+            return 0, -1
 
-        # Build complete list of queue entries to display
-        queue_entries = []
+        total_entries = len(stats.queue_history)
 
-        # Add in-flight URLs
-        if stats.in_flight:
-            for i, url in enumerate(stats.in_flight):
-                if i == 0:
-                    prefix = f"Processing: "
-                    queue_entries.append(prefix + format_queue_url(url, max_line_width - len(prefix)))
-                else:
-                    queue_entries.append("  " + format_queue_url(url, max_line_width - 2))
+        # Find the processing item index
+        processing_index = -1
+        for i, entry in enumerate(stats.queue_history):
+            if entry.status == QueueStatus.PROCESSING:
+                processing_index = i
+                break
 
-            # Add separator
-            queue_entries.append("---")
+        # Calculate visible range
+        if auto_center and processing_index >= 0:
+            # Auto-center on processing item
+            center_offset = available_lines // 2
+            start_idx = max(0, processing_index - center_offset)
+            end_idx = min(total_entries, start_idx + available_lines)
+            # Adjust if we hit the end
+            if end_idx == total_entries:
+                start_idx = max(0, end_idx - available_lines)
+        else:
+            # Manual scroll mode
+            start_idx = scroll_offset
+            end_idx = min(total_entries, start_idx + available_lines)
 
-        # Add queued URLs
-        if stats.queue_sample:
-            for url in stats.queue_sample:
-                queue_entries.append("  " + format_queue_url(url, max_line_width - 2))
+        entries_to_show = stats.queue_history[start_idx:end_idx]
 
-        total_entries = len(queue_entries)
-
-        if total_entries == 0:
-            return 0
-
-        # Calculate which entries to show based on scroll offset
-        # scroll_offset = 0 means show newest (bottom)
-        # scroll_offset > 0 means scroll up into history
-        newest_index = total_entries - 1
-        oldest_visible_index = max(0, newest_index - scroll_offset - available_lines + 1)
-        newest_visible_index = newest_index - scroll_offset
-
-        entries_to_show = queue_entries[oldest_visible_index : newest_visible_index + 1]
+        # Status symbols
+        symbols = {
+            QueueStatus.COMPLETED: "✓",
+            QueueStatus.ERROR: "✗",
+            QueueStatus.PROCESSING: "▶",
+            QueueStatus.QUEUED: "·",
+        }
 
         # Draw entries
         current_y = inner_y
         for entry in entries_to_show:
             if current_y >= inner_y + available_lines:
                 break
+
+            symbol = symbols.get(entry.status, "?")
+            url_display = format_queue_url(entry.url, max_line_width - 3)
+            line = f"{symbol} {url_display}"
+
             try:
-                win.addstr(current_y, inner_x, entry)
+                # Apply color/attributes based on status
+                if entry.status == QueueStatus.COMPLETED:
+                    # Greyed out
+                    win.addstr(current_y, inner_x, line, curses.A_DIM)
+                elif entry.status == QueueStatus.ERROR:
+                    # Red if colors available
+                    if curses.has_colors():
+                        win.addstr(current_y, inner_x, line, curses.color_pair(3))
+                    else:
+                        win.addstr(current_y, inner_x, line, curses.A_BOLD)
+                elif entry.status == QueueStatus.PROCESSING:
+                    # Highlighted/bold
+                    if curses.has_colors():
+                        win.addstr(current_y, inner_x, line, curses.color_pair(2) | curses.A_BOLD)
+                    else:
+                        win.addstr(current_y, inner_x, line, curses.A_REVERSE)
+                else:  # QUEUED
+                    # Normal
+                    win.addstr(current_y, inner_x, line)
+
                 current_y += 1
             except curses.error:
                 pass
 
-        return total_entries
+        return total_entries, processing_index
 
     except curses.error:
-        return 0  # Window too small
+        return 0, -1  # Window too small
 
 
 def run_tui(config: Config, stats: CrawlStats, crawler_thread: threading.Thread) -> None:
@@ -1020,6 +1047,7 @@ def _tui_loop(
     scroll_offset_errors = 0
     scroll_offset_queue = 0
     auto_scroll = True  # Start with auto-scroll enabled for log window
+    auto_center_queue = True  # Start with auto-center enabled for queue window
     spinner_frame = 0
     spinner_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
@@ -1180,11 +1208,13 @@ def _tui_loop(
                 max_scroll_offset_errors = max(0, total_errors - visible_errors_height)
                 scroll_offset_errors = max(0, min(scroll_offset_errors, max_scroll_offset_errors))
 
-            # Queue window - scrollable
+            # Queue window - scrollable with auto-center on processing item
             queue_win = windows["queue"]
             queue_size = stats.queue_size
             inner_y, inner_x = draw_window_with_border(queue_win, "Queue", queue_size)
-            total_queue = draw_queue_window(queue_win, inner_y, inner_x, stats, scroll_offset_queue)
+            total_queue, processing_idx = draw_queue_window(
+                queue_win, inner_y, inner_x, stats, scroll_offset_queue, auto_center_queue
+            )
 
             # Calculate max scroll for queue
             if rects is not None:
@@ -1192,7 +1222,9 @@ def _tui_loop(
                 queue_height = rect_height(queue_rect)
                 visible_queue_height = max(1, queue_height - 2)
                 max_scroll_offset_queue = max(0, total_queue - visible_queue_height)
-                scroll_offset_queue = max(0, min(scroll_offset_queue, max_scroll_offset_queue))
+                # Only clamp if not auto-centering
+                if not auto_center_queue:
+                    scroll_offset_queue = max(0, min(scroll_offset_queue, max_scroll_offset_queue))
 
             # Log window - scrollable
             log_win = windows["log"]
@@ -1369,6 +1401,7 @@ def _tui_loop(
                         if in_errors:
                             scroll_offset_errors = min(scroll_offset_errors + 3, max_scroll_offset_errors)
                         elif in_queue:
+                            auto_center_queue = False  # Disable auto-center on manual scroll
                             scroll_offset_queue = min(scroll_offset_queue + 3, max_scroll_offset_queue)
                         elif in_log:
                             scroll_offset_log = min(scroll_offset_log + 3, max_scroll_offset_log)
@@ -1378,6 +1411,7 @@ def _tui_loop(
                         if in_errors:
                             scroll_offset_errors = max(scroll_offset_errors - 3, 0)
                         elif in_queue:
+                            auto_center_queue = False  # Disable auto-center on manual scroll
                             scroll_offset_queue = max(scroll_offset_queue - 3, 0)
                         elif in_log:
                             scroll_offset_log = max(scroll_offset_log - 3, 0)
