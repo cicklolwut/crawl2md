@@ -119,10 +119,10 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
-        "--ui",
-        choices=["plain", "curses"],
-        dest="ui_mode",
-        help="UI mode selection (default: plain)",
+        "--no-tui",
+        dest="no_tui",
+        action="store_true",
+        help="Disable TUI, use plain terminal output instead (TUI is default)",
     )
 
     parser.add_argument(
@@ -188,7 +188,7 @@ def main(args: Optional[List[str]] = None) -> int:
         "no_frontmatter": parsed.no_frontmatter,
         "user_agent": parsed.user_agent,
         "verbose": parsed.verbose,
-        "ui_mode": parsed.ui_mode,
+        "no_tui": parsed.no_tui,
         "dedupe": parsed.dedupe,
         "dedupe_scope": parsed.dedupe_scope,
         "scroll_lines": parsed.scroll_lines,
@@ -213,7 +213,7 @@ def main(args: Optional[List[str]] = None) -> int:
     try:
         crawler = DocsCrawler(config)
 
-        if config.ui_mode == "curses":
+        if not config.no_tui:
             import threading
 
             from .tui import run_tui

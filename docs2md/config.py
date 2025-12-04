@@ -26,7 +26,10 @@ else:
 
 @dataclass
 class Config:
-    """Configuration container for docs2md."""
+    """Configuration container for docs2md.
+
+    TUI is the default interface. Set no_tui=True to use plain terminal output.
+    """
 
     start_url: Optional[str] = None
     base_url: Optional[str] = None
@@ -39,7 +42,7 @@ class Config:
     no_frontmatter: bool = False
     user_agent: str = "docs2md/0.1.0 (Documentation Crawler)"
     verbose: bool = False
-    ui_mode: str = "plain"
+    no_tui: bool = False
     dedupe: bool = False
     dedupe_scope: str = "body"
     scroll_lines: int = 0
@@ -128,7 +131,7 @@ def load_env_config() -> Dict[str, Any]:
     - DOCS2MD_NO_FRONTMATTER
     - DOCS2MD_USER_AGENT
     - DOCS2MD_VERBOSE
-    - DOCS2MD_UI_MODE
+    - DOCS2MD_NO_TUI
     - DOCS2MD_DEDUPE
     - DOCS2MD_DEDUPE_SCOPE
     - DOCS2MD_SCROLL_LINES
@@ -186,8 +189,8 @@ def load_env_config() -> Dict[str, Any]:
     if "DOCS2MD_VERBOSE" in os.environ:
         config["verbose"] = parse_bool_env(os.environ["DOCS2MD_VERBOSE"])
 
-    if "DOCS2MD_UI_MODE" in os.environ:
-        config["ui_mode"] = os.environ["DOCS2MD_UI_MODE"]
+    if "DOCS2MD_NO_TUI" in os.environ:
+        config["no_tui"] = parse_bool_env(os.environ["DOCS2MD_NO_TUI"])
 
     if "DOCS2MD_DEDUPE" in os.environ:
         config["dedupe"] = parse_bool_env(os.environ["DOCS2MD_DEDUPE"])
