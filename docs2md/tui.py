@@ -484,8 +484,11 @@ def compute_layout(height: int, width: int) -> Tuple[Dict[str, Rect], int]:
     help_y = height - 1
     available_height = height - 1  # Everything except help line
 
-    # Top band is always 3 rows (for meta and errors side-by-side)
-    top_band_height = min(3, available_height // 2)
+    # Top band for meta and errors side-by-side
+    # Meta needs 7 content lines + 2 borders = 9 rows minimum
+    # Errors should show multiple lines, use 10 rows minimum
+    # But don't take more than 1/4 of available height
+    top_band_height = min(max(10, available_height // 4), available_height // 3)
     top_band_y1 = top_band_height - 1
 
     # Split top band horizontally (meta on left, errors on right)
@@ -919,14 +922,6 @@ def draw_queue_window(
                 pass
             return
 
-        # Show queue length
-        try:
-            queue_info = f"Queue: {stats.queue_size} URLs"
-            win.addstr(current_y, inner_x, truncate_string(queue_info, max_line_width))
-            current_y += 1
-        except curses.error:
-            pass
-
         # Show in-flight URLs
         if stats.in_flight and current_y < inner_y + available_lines:
             try:
@@ -1148,8 +1143,12 @@ def _tui_loop(
                 time.sleep(0.1)
                 continue
 
-        # 6. Clear windows only if needed (on redraw)
+        # 6. Clear windows and stdscr only if needed (on redraw)
         if needs_redraw:
+            try:
+                stdscr.erase()  # Clear main screen to prevent content accumulation
+            except curses.error:
+                pass
             for win in windows.values():
                 try:
                     win.erase()  # Use erase() instead of clear() to avoid flicker
