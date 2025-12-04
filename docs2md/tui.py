@@ -25,13 +25,11 @@ from .crawler import CrawlStats, LogEntry, LogType, QueueEntry, QueueStatus
 import re
 from urllib.parse import urlparse
 
-# Prefix like "Saved: ", "Fetching: ", "Queued: " (with optional leading spaces)
 _PREFIX_RE = re.compile(r"^(\s*[A-Za-z]+:\s+)")
 
-# Learned at runtime from the first URLs/paths we see
-_LOG_BASE_URL: str | None = None     # e.g. "http://dnd2024.wikidot.com"
-_LOG_HOST: str | None = None         # e.g. "dnd2024.wikidot.com"
-_LOG_OUTPUT_DIR: str | None = None   # e.g. "/home/user/scraper-output"
+_LOG_BASE_URL: str | None = None
+_LOG_HOST: str | None = None
+_LOG_OUTPUT_DIR: str | None = None
 
 
 def _split_log_prefix(line: str) -> tuple[str, str]:
@@ -80,11 +78,6 @@ def _normalize_log_rest(rest: str, show_full_urls: bool = False) -> str:
     """
     Remove base URL / base output directory from the 'rest' of a log line.
 
-    Rules:
-      - For HTTP(S) URLs, drop "scheme://host" and keep "/path[?query]" (unless show_full_urls=True).
-      - For filesystem paths, strip the output directory prefix.
-      - Fallback: keep only the last few path components so the tail is visible.
-
     Args:
         rest: The part of the log line after the prefix
         show_full_urls: If True, keep full URLs; if False, strip base URL
@@ -93,7 +86,6 @@ def _normalize_log_rest(rest: str, show_full_urls: bool = False) -> str:
 
     s = rest.strip()
 
-    # HTTP(S) URL – strip scheme+host (unless show_full_urls is True)
     if s.startswith(("http://", "https://")):
         try:
             parsed = urlparse(s)
@@ -104,26 +96,20 @@ def _normalize_log_rest(rest: str, show_full_urls: bool = False) -> str:
                 _LOG_BASE_URL = f"{parsed.scheme}://{parsed.netloc}"
                 _LOG_HOST = parsed.netloc
 
-            # If show_full_urls is True, return the full URL
             if show_full_urls:
                 return s
 
-            # Otherwise, strip to just the path
             path = parsed.path or "/"
             if parsed.query:
                 path += "?" + parsed.query
             return path or "/"
 
-    # Filesystem path – strip output directory if present
     if _LOG_OUTPUT_DIR and s.startswith(_LOG_OUTPUT_DIR):
-        # Strip output dir and return relative path
         remainder = s[len(_LOG_OUTPUT_DIR):]
-        # Ensure it starts with /
         if remainder and not remainder.startswith("/"):
             remainder = "/" + remainder
         return remainder or "/"
 
-    # Filesystem path containing the host – strip everything before host
     if _LOG_HOST and _LOG_HOST in s:
         idx = s.index(_LOG_HOST)
         s2 = s[idx:]
@@ -131,12 +117,10 @@ def _normalize_log_rest(rest: str, show_full_urls: bool = False) -> str:
             s2 = "/" + s2
         return s2
 
-    # Generic filesystem-ish path – keep only the tail components
     if "/" in s:
         parts = [p for p in s.split("/") if p]
         if not parts:
             return s
-        # keep last 3 components by default
         tail_parts = parts[-3:] if len(parts) > 3 else parts
         return "/" + "/".join(tail_parts)
 
@@ -179,15 +163,12 @@ def log_line_truncate_preserve_prefix(line: str, max_length: int, show_full_urls
     if len(base) <= max_length:
         return base
 
-    # If there's almost no room after the prefix, just hard-cut
     if max_length <= len(prefix) + 4:
         return base[:max_length]
 
-    # prefix + "..." + tail(rest)
-    # If already has "...", account for it
     if rest.startswith("..."):
         remaining = max_length - len(prefix) - 3
-        tail = rest[3:]  # Skip existing "..."
+        tail = rest[3:]
         if len(tail) > remaining:
             tail = tail[-remaining:]
         return prefix + "..." + tail
@@ -208,7 +189,6 @@ def format_queue_url(url: str, max_length: int) -> str:
     base = rest
     if len(base) <= max_length:
         return base
-    # simple left-truncation with "..."
     if max_length <= 3:
         return base[-max_length:]
     return "..." + base[-(max_length - 3) :]
@@ -244,7 +224,7 @@ def contract_home_dir(path: str) -> str:
         if path.startswith(home):
             return "~" + path[len(home):]
     except Exception:
-        pass  # If we can't get home dir, just return original
+        pass
     return path
 
 
@@ -273,12 +253,6 @@ def _format_meta_line(label: str, value: str) -> str:
 def format_error_line(error_msg: str, show_full_urls: bool = False) -> str:
     """Format error message with type and normalized path.
 
-    Converts: "404: http://example.com/path/to/page"
-    To:       " [404]  /path/to/page"
-
-    All error types are aligned to the same width for visual consistency.
-    Format: 1-space padding on left, [error type], padding to align to width of longest type.
-
     Args:
         error_msg: Raw error message from crawler
         show_full_urls: If True, show full URLs; if False, normalize paths
@@ -286,16 +260,11 @@ def format_error_line(error_msg: str, show_full_urls: bool = False) -> str:
     Returns:
         Formatted error with aligned bracket prefix and normalized path
     """
-    # Split on first colon to get error type and URL
     if ": " in error_msg:
         error_type, url = error_msg.split(": ", 1)
-        # Normalize the URL path (or keep full if requested)
         normalized_path = _normalize_log_rest(url.strip(), show_full_urls)
-        # Format with 1-space left padding and align brackets to width of "[CONN]" + 1 space
-        # " [CONN] " = 1 + 6 + 1 = 8 chars total for error column
         error_label = f"[{error_type.strip()}]"
         return f" {error_label:<7}{normalized_path}"
-    # Fallback if format doesn't match
     return error_msg
 
 
@@ -464,39 +433,29 @@ def draw_window_with_border(win: "curses.window", label: str, count: int | None 
     try:
         height, width = win.getmaxyx()
 
-        # Skip drawing if window is too small
         if height < 3 or width < 4:
-            # Return minimal valid coordinates
             return (0, 0)
 
-        # Draw border
         win.box()
 
-        # Build label with optional count
         if count is not None:
             label_text = f" {label}: {count} "
         else:
             label_text = f" {label} "
 
-        # Truncate label if needed (leave room for right border)
         max_label_len = width - 2
         if len(label_text) > max_label_len:
-            # Truncate with ellipsis
             label_text = label_text[: max_label_len - 1] + "…"
 
-        # Position label at top-right of border
         label_x = width - len(label_text) - 1
         if label_x < 1:
-            label_x = 1  # Fallback if label too long
+            label_x = 1
 
-        # Draw label at top border
         win.addstr(0, label_x, label_text, curses.A_BOLD)
 
-        # Return inner content area coordinates
         return (1, 1)
 
     except curses.error:
-        # Window too small or other error, return safe defaults
         return (0, 0)
 
 

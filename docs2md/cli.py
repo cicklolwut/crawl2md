@@ -197,9 +197,6 @@ def main(args: Optional[List[str]] = None) -> int:
 
     config = resolve_config(cli_args)
 
-    # Clamp negative values to 0
-    # scroll_lines: 0 = auto mode (half-page)
-    # max_log_lines: 0 = unlimited
     if config.scroll_lines < 0:
         config.scroll_lines = 0
     if config.max_log_lines < 0:
@@ -217,24 +214,19 @@ def main(args: Optional[List[str]] = None) -> int:
         crawler = DocsCrawler(config)
 
         if config.ui_mode == "curses":
-            # Run with curses TUI
             import threading
 
             from .tui import run_tui
 
-            # Launch crawler in background thread
             crawler_thread = threading.Thread(
                 target=lambda: crawler.crawl(), daemon=True
             )
             crawler_thread.start()
 
-            # Run TUI in main thread (blocks until user quits or crawler finishes)
             run_tui(config, crawler.stats, crawler_thread)
 
-            # Wait for crawler thread to finish
             crawler_thread.join(timeout=1.0)
 
-            # Check results
             if crawler.stats.crawler_error:
                 return 1
 
@@ -245,7 +237,6 @@ def main(args: Optional[List[str]] = None) -> int:
             return 0
 
         else:
-            # Run in plain mode (existing behavior)
             pages, start_url_success = crawler.crawl()
 
             if not start_url_success:

@@ -30,12 +30,12 @@ from .config import Config
 
 class LogType(Enum):
     """Classification of log entry types for filtering and display."""
-    FETCH = "fetch"      # Fetching a URL
-    SAVE = "save"        # Saving a file
-    SKIP = "skip"        # Skipping duplicate/asset
-    QUEUE = "queue"      # Queuing a URL
-    ERROR = "error"      # Error occurred
-    INFO = "info"        # General information
+    FETCH = "fetch"
+    SAVE = "save"
+    SKIP = "skip"
+    QUEUE = "queue"
+    ERROR = "error"
+    INFO = "info"
 
 
 @dataclass
@@ -60,10 +60,10 @@ class LogEntry:
 
 class QueueStatus(Enum):
     """Status of a URL in the queue history."""
-    QUEUED = "queued"        # Waiting to be processed
-    PROCESSING = "processing"  # Currently being processed
-    COMPLETED = "completed"   # Successfully processed
-    ERROR = "error"          # Failed with error
+    QUEUED = "queued"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    ERROR = "error"
 
 
 @dataclass
@@ -89,8 +89,8 @@ class CrawlStats:
     """
 
     start_time: float = field(default_factory=time.time)
-    pause_time: float = 0.0  # Total time spent paused
-    pause_start: Optional[float] = None  # When current pause started
+    pause_time: float = 0.0
+    pause_start: Optional[float] = None
     pages_processed: int = 0
     files_saved: int = 0
     error_count: int = 0
@@ -98,19 +98,17 @@ class CrawlStats:
     queue_size: int = 0
     current_url: Optional[str] = None
     last_error: Optional[str] = None
-    # Optimized log storage - categorized for O(1) access
-    error_logs: List[LogEntry] = field(default_factory=list)  # ERROR entries only
-    main_logs: List[LogEntry] = field(default_factory=list)   # FETCH, SAVE, SKIP, INFO entries
-    log_entries: List[LogEntry] = field(default_factory=list)  # DEPRECATED: use error_logs/main_logs
+    error_logs: List[LogEntry] = field(default_factory=list)
+    main_logs: List[LogEntry] = field(default_factory=list)
+    log_entries: List[LogEntry] = field(default_factory=list)
     paused: bool = False
     stop_requested: bool = False
     crawler_error: Optional[str] = None
-    logs_removed: int = 0  # Track number of logs removed from front of buffer
-    # Optimized queue tracking
-    queue_history: List[QueueEntry] = field(default_factory=list)  # Complete queue history with status
-    processing_index: int = -1  # Index of currently processing item (O(1) access)
-    queue_sample: List[str] = field(default_factory=list)  # DEPRECATED: kept for compatibility
-    in_flight: List[str] = field(default_factory=list)  # DEPRECATED: kept for compatibility
+    logs_removed: int = 0
+    queue_history: List[QueueEntry] = field(default_factory=list)
+    processing_index: int = -1
+    queue_sample: List[str] = field(default_factory=list)
+    in_flight: List[str] = field(default_factory=list)
 
     def add_log(self, log_type: LogType, message: str, url: Optional[str] = None, source_url: Optional[str] = None, max_lines: int = 0) -> None:
         """Add a typed log entry with optional rolling window.
@@ -127,7 +125,6 @@ class CrawlStats:
         """
         entry = LogEntry(type=log_type, message=message, url=url, source_url=source_url)
 
-        # Route to appropriate categorized list(s)
         if log_type == LogType.ERROR:
             self.error_logs.append(entry)
             if max_lines > 0 and len(self.error_logs) > max_lines:
@@ -138,9 +135,7 @@ class CrawlStats:
             if max_lines > 0 and len(self.main_logs) > max_lines:
                 self.main_logs.pop(0)
                 self.logs_removed += 1
-        # Note: LogType.QUEUE entries don't go to error_logs or main_logs
 
-        # Also append to deprecated log_entries for backward compatibility
         self.log_entries.append(entry)
         if max_lines > 0 and len(self.log_entries) > max_lines:
             self.log_entries.pop(0)
@@ -153,7 +148,6 @@ class CrawlStats:
         """
         elapsed = time.time() - self.start_time - self.pause_time
         if self.pause_start is not None:
-            # Currently paused, subtract current pause duration
             elapsed -= (time.time() - self.pause_start)
         return max(0.0, elapsed)
 
@@ -184,7 +178,7 @@ class CrawlStats:
             entry = self.queue_history[self.processing_index]
             if entry.url == url and entry.status == QueueStatus.PROCESSING:
                 entry.status = QueueStatus.COMPLETED if success else QueueStatus.ERROR
-                self.processing_index = -1  # Clear processing index
+                self.processing_index = -1
 
 
 ASSET_EXTENSIONS = frozenset(
@@ -387,14 +381,11 @@ class DocsCrawler:
                 self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
                 return None
 
-        # Check exclude patterns
         if self.config.exclude_patterns:
             for pattern in self.config.exclude_patterns:
-                # Match against the path
                 if fnmatch(parsed.path, pattern):
                     self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
                     return None
-                # Also try matching the full URL for more flexibility
                 if fnmatch(normalized, pattern):
                     self._log(LogType.SKIP, f"  Skipped: {normalized}", url=normalized)
                     return None
@@ -652,7 +643,6 @@ class DocsCrawler:
             self.stats.last_error = "Connection error"
             return [], False
         except requests.exceptions.HTTPError as e:
-            # Extract HTTP status code from response
             if hasattr(e, 'response') and e.response is not None:
                 status_code = getattr(e.response, 'status_code', 'HTTP')
             else:
@@ -663,7 +653,6 @@ class DocsCrawler:
             self.stats.last_error = f"HTTP {status_code}"
             return [], False
         except requests.RequestException as e:
-            # Catch-all for other request errors
             error_type = type(e).__name__.replace("Error", "").replace("Exception", "").upper()
             if not error_type:
                 error_type = "REQ"
@@ -754,7 +743,6 @@ class DocsCrawler:
         self.visited.add(self.start_url)
         self.stats.queue_size = len(self.queue)
 
-        # Add start URL to queue history (no source URL for start)
         self.stats.queue_history.append(QueueEntry(self.start_url, QueueStatus.QUEUED, source_url=None))
 
         print(f"Starting crawl from: {self.start_url}", file=sys.stderr)
@@ -770,14 +758,12 @@ class DocsCrawler:
         first_page = True
 
         while self.queue:
-            # Check for pause
             while self.stats.paused:
                 time.sleep(0.1)
                 if self.stats.stop_requested:
                     self._log(LogType.INFO, "Crawl stopped by user", force=True)
                     return self.pages_processed, start_url_success
 
-            # Check for stop request
             if self.stats.stop_requested:
                 self._log(LogType.INFO, "Crawl stopped by user", force=True)
                 return self.pages_processed, start_url_success
@@ -792,15 +778,12 @@ class DocsCrawler:
             url = self.queue.popleft()
             self.stats.queue_size = len(self.queue)
 
-            # Update queue sample (all URLs for display)
             self.stats.queue_sample = list(self.queue)
 
-            # Mark URL as processing in queue history (O(1) with cached index)
             self.stats.mark_processing(url)
 
             new_links, success = self.fetch_and_save(url)
 
-            # Mark URL as completed or error in queue history (O(1) with cached index)
             self.stats.mark_completed(url, success)
 
             if first_page:
@@ -811,7 +794,6 @@ class DocsCrawler:
                 self.pages_processed += 1
                 self.stats.pages_processed = self.pages_processed
 
-            # Clear in_flight after processing
             self.stats.in_flight = []
 
             for link in new_links:
@@ -820,7 +802,6 @@ class DocsCrawler:
                     self.queue.append(link)
                     self.stats.queue_size = len(self.queue)
                     self._log(LogType.QUEUE, f"  Queued: {link}", url=link)
-                    # Add to queue history with source URL (where this link was found)
                     self.stats.queue_history.append(QueueEntry(link, QueueStatus.QUEUED, source_url=url))
 
             if self.config.delay > 0 and self.queue:
