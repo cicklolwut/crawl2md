@@ -12,10 +12,10 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .config import Config
-from .crawler import CrawlStats
+from .crawler import CrawlStats, LogEntry, LogType
 
 
 # ============================================================================
@@ -167,73 +167,43 @@ def strip_base_url(url: str, base: str) -> str:
         return url[len(base):] or "/"
     return url
 
-def is_error_line(line: str) -> bool:
-    """
-    Determine if a log line represents an error.
-
-    Checks for common error indicators in log messages.
+def filter_errors(entries: List[LogEntry]) -> List[str]:
+    """Filter log entries for errors only.
 
     Args:
-        line: Log line to check
+        entries: List of LogEntry objects
 
     Returns:
-        True if line appears to be an error, False otherwise
-
-    Examples:
-        is_error_line("ERROR: Connection failed") -> True
-        is_error_line("  Error fetching page") -> True
-        is_error_line("Exception occurred") -> True
-        is_error_line("Fetching: http://example.com") -> False
+        List of error message strings
     """
-    line_lower = line.lower()
-    error_keywords = ["error", "exception", "failed", "failure", "fatal"]
-    return any(keyword in line_lower for keyword in error_keywords)
+    return [str(entry) for entry in entries if entry.type == LogType.ERROR]
 
 
-def is_main_log_line(line: str) -> bool:
-    """
-    Determine if a log line should appear in the main log window.
+def filter_main_log(entries: List[LogEntry]) -> List[str]:
+    """Filter log entries for main log window (fetch/save/skip activity).
 
-    Filters for fetch/save activity lines while excluding errors
-    (which appear in the Errors window) and queued entries (which
-    appear in the Queue window).
+    Excludes:
+    - Errors (shown in Errors window)
+    - Queue entries (shown in Queue window)
 
     Args:
-        line: Log line to check
+        entries: List of LogEntry objects
 
     Returns:
-        True if line should appear in main log window, False otherwise
+        List of message strings for main log display
 
     Examples:
-        is_main_log_line("Fetching: http://example.com") -> True
-        is_main_log_line("  Saved: output.md") -> True
-        is_main_log_line("  Queued: http://example.com/page") -> False (queued goes to Queue window)
-        is_main_log_line("  Error fetching page") -> False (errors go to Errors window)
-        is_main_log_line("DUPLICATE body: ...") -> True (useful info)
-        is_main_log_line("  Skipping asset: ...") -> True (useful info)
+        LogType.FETCH -> included
+        LogType.SAVE -> included
+        LogType.SKIP -> included
+        LogType.ERROR -> excluded (goes to Errors window)
+        LogType.QUEUE -> excluded (goes to Queue window)
+        LogType.INFO -> included
     """
-    # Exclude errors - they go to the Errors window
-    if is_error_line(line):
-        return False
-
-    line_lower = line.lower()
-
-    # Exclude queued entries - they go to the Queue window
-    if "queued:" in line_lower:
-        return False
-
-    # Include lines with these patterns (fetch/save activity)
-    include_keywords = [
-        "fetch",
-        "saved",
-        "wrote",
-        "download",
-        "duplicate",
-        "skipping",
-        "skipped",
+    return [
+        str(entry) for entry in entries
+        if entry.type in (LogType.FETCH, LogType.SAVE, LogType.SKIP, LogType.INFO)
     ]
-
-    return any(keyword in line_lower for keyword in include_keywords)
 
 
 def truncate_string(text: str, max_length: int, suffix: str = "...") -> str:
@@ -709,8 +679,8 @@ def draw_metadata_window(
         current_y = inner_y
         available_lines = height - inner_y - 1  # Leave room for bottom border
 
-        # Calculate elapsed time
-        elapsed = time.time() - stats.start_time
+        # Calculate elapsed time (pause-aware)
+        elapsed = stats.get_elapsed_time()
 
         # Calculate rate (pages per second)
         if elapsed > 0:
@@ -922,38 +892,31 @@ def draw_queue_window(
                 pass
             return
 
-        # Show in-flight URLs
-        if stats.in_flight and current_y < inner_y + available_lines:
-            try:
-                in_flight_info = f"Processing: {len(stats.in_flight)} URLs"
-                win.addstr(
-                    current_y,
-                    inner_x,
-                    truncate_string(in_flight_info, max_line_width),
-                )
-                current_y += 1
-            except curses.error:
-                pass
-
-            # List in-flight URLs
-            for url in stats.in_flight:
+        # Show in-flight URLs with inline count
+        if stats.in_flight:
+            for i, url in enumerate(stats.in_flight):
                 if current_y >= inner_y + available_lines:
                     break
                 try:
-                    url_display = "  " + format_queue_url(url, max_line_width - 2)
+                    # First in-flight URL gets "Processing:" prefix
+                    if i == 0:
+                        prefix = f"Processing: "
+                        url_display = prefix + format_queue_url(url, max_line_width - len(prefix))
+                    else:
+                        url_display = "  " + format_queue_url(url, max_line_width - 2)
                     win.addstr(current_y, inner_x, url_display)
                     current_y += 1
                 except curses.error:
                     pass
 
-        # Separator
-        if current_y < inner_y + available_lines:
-            try:
-                separator = "---"
-                win.addstr(current_y, inner_x, separator)
-                current_y += 1
-            except curses.error:
-                pass
+            # Separator after in-flight section
+            if current_y < inner_y + available_lines:
+                try:
+                    separator = "---"
+                    win.addstr(current_y, inner_x, separator)
+                    current_y += 1
+                except curses.error:
+                    pass
 
         # Show sample of upcoming URLs
         if stats.queue_sample and current_y < inner_y + available_lines:
@@ -1155,8 +1118,8 @@ def _tui_loop(
                 except curses.error:
                     pass
 
-        # 7. Filter main log lines for display and scroll calculations
-        filtered_log_lines = [line for line in stats.log_lines if is_main_log_line(line)]
+        # 7. Filter main log entries for display and scroll calculations
+        filtered_log_lines = filter_main_log(stats.log_entries)
 
         # Calculate visible log height based on Log window Rect
         if rects is not None:
@@ -1275,6 +1238,14 @@ def _tui_loop(
             elif key == ord("p") or key == ord("P"):
                 # Only allow pause/resume if crawl is not done
                 if not crawl_done:
+                    if stats.paused:
+                        # Resuming - add pause duration to total pause time
+                        if stats.pause_start is not None:
+                            stats.pause_time += time.time() - stats.pause_start
+                            stats.pause_start = None
+                    else:
+                        # Pausing - record pause start time
+                        stats.pause_start = time.time()
                     stats.paused = not stats.paused
                     needs_redraw = True
             elif key == ord("u") or key == ord("U"):
@@ -1364,8 +1335,8 @@ def _render_status_bar(
         spinner_char: Current spinner character
         warning: Whether to show small terminal warning
     """
-    # Calculate elapsed time
-    elapsed = time.time() - stats.start_time
+    # Calculate elapsed time (pause-aware)
+    elapsed = stats.get_elapsed_time()
     if elapsed < 3600:
         elapsed_str = time.strftime("%M:%S", time.gmtime(elapsed))
     else:

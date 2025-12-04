@@ -14,6 +14,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import date
+from enum import Enum
 from hashlib import sha256
 from pathlib import Path
 from typing import Deque, Dict, List, Optional, Set, Tuple, Union
@@ -26,6 +27,34 @@ from markdownify import markdownify
 from .config import Config
 
 
+class LogType(Enum):
+    """Classification of log entry types for filtering and display."""
+    FETCH = "fetch"      # Fetching a URL
+    SAVE = "save"        # Saving a file
+    SKIP = "skip"        # Skipping duplicate/asset
+    QUEUE = "queue"      # Queuing a URL
+    ERROR = "error"      # Error occurred
+    INFO = "info"        # General information
+
+
+@dataclass
+class LogEntry:
+    """A typed log entry with classification for proper filtering.
+
+    Attributes:
+        type: Classification of this log entry
+        message: The log message text
+        url: Optional URL associated with this log entry
+    """
+    type: LogType
+    message: str
+    url: Optional[str] = None
+
+    def __str__(self) -> str:
+        """Return the message for display."""
+        return self.message
+
+
 @dataclass
 class CrawlStats:
     """Real-time statistics for monitoring crawl progress.
@@ -35,6 +64,8 @@ class CrawlStats:
     """
 
     start_time: float = field(default_factory=time.time)
+    pause_time: float = 0.0  # Total time spent paused
+    pause_start: Optional[float] = None  # When current pause started
     pages_processed: int = 0
     files_saved: int = 0
     error_count: int = 0
@@ -42,8 +73,7 @@ class CrawlStats:
     queue_size: int = 0
     current_url: Optional[str] = None
     last_error: Optional[str] = None
-    log_lines: List[str] = field(default_factory=list)
-    error_lines: List[str] = field(default_factory=list)  # Filtered error log entries
+    log_entries: List[LogEntry] = field(default_factory=list)  # Typed log entries
     paused: bool = False
     stop_requested: bool = False
     crawler_error: Optional[str] = None
@@ -51,19 +81,34 @@ class CrawlStats:
     queue_sample: List[str] = field(default_factory=list)  # Sample of upcoming URLs
     in_flight: List[str] = field(default_factory=list)  # Currently processing URLs
 
-    def add_log(self, text: str, max_lines: int = 0) -> None:
-        """Add a log line with optional rolling window.
+    def add_log(self, log_type: LogType, message: str, url: Optional[str] = None, max_lines: int = 0) -> None:
+        """Add a typed log entry with optional rolling window.
 
         Args:
-            text: Log message to add
+            log_type: Type classification of this log entry
+            message: Log message to add
+            url: Optional URL associated with this entry
             max_lines: Maximum buffer size. 0 = unlimited, >0 = rolling buffer
 
         Tracks removed logs so viewport stabilization can compensate.
         """
-        self.log_lines.append(text)
-        if max_lines > 0 and len(self.log_lines) > max_lines:
-            self.log_lines.pop(0)
+        entry = LogEntry(type=log_type, message=message, url=url)
+        self.log_entries.append(entry)
+        if max_lines > 0 and len(self.log_entries) > max_lines:
+            self.log_entries.pop(0)
             self.logs_removed += 1
+
+    def get_elapsed_time(self) -> float:
+        """Get elapsed time excluding paused periods.
+
+        Returns:
+            Elapsed time in seconds, not counting time spent paused
+        """
+        elapsed = time.time() - self.start_time - self.pause_time
+        if self.pause_start is not None:
+            # Currently paused, subtract current pause duration
+            elapsed -= (time.time() - self.pause_start)
+        return max(0.0, elapsed)
 
 
 ASSET_EXTENSIONS = frozenset(
@@ -173,9 +218,16 @@ class DocsCrawler:
             }
         )
 
-    def _log(self, message: str, force: bool = False) -> None:
-        """Log a message to stats and optionally print to stdout."""
-        self.stats.add_log(message, max_lines=self.config.max_log_lines)
+    def _log(self, log_type: LogType, message: str, url: Optional[str] = None, force: bool = False) -> None:
+        """Log a typed message to stats and optionally print to stdout.
+
+        Args:
+            log_type: Classification of this log entry
+            message: Log message text
+            url: Optional URL associated with this entry
+            force: Force print even if not verbose
+        """
+        self.stats.add_log(log_type, message, url, max_lines=self.config.max_log_lines)
         if self.config.verbose or force:
             print(message, file=sys.stderr)
 
@@ -236,12 +288,12 @@ class DocsCrawler:
         path_lower = parsed.path.lower()
         for ext in ASSET_EXTENSIONS:
             if path_lower.endswith(ext):
-                self._log(f"  Skipping asset: {normalized}")
+                self._log(LogType.SKIP, f"  Skipping asset: {normalized}", url=normalized)
                 return None
 
         if self.restrict_prefix:
             if not parsed.path.startswith(self.restrict_prefix):
-                self._log(f"  Skipping (prefix mismatch): {normalized}")
+                self._log(LogType.SKIP, f"  Skipping (prefix mismatch): {normalized}", url=normalized)
                 return None
 
         return normalized
@@ -479,21 +531,21 @@ class DocsCrawler:
         """
         self.stats.current_url = url
         self.stats.in_flight = [url]
-        self._log(f"Fetching: {url}")
+        self._log(LogType.FETCH, f"Fetching: {url}", url=url)
 
         try:
             response = self.session.get(url, timeout=30)
             response.raise_for_status()
         except requests.RequestException as e:
             error_msg = f"  Error fetching {url}: {e}"
-            self._log(error_msg, force=True)
+            self._log(LogType.ERROR, error_msg, url=url, force=True)
             self.stats.error_count += 1
             self.stats.last_error = str(e)
             return [], False
 
         content_type = response.headers.get("Content-Type", "")
         if "text/html" not in content_type and "application/xhtml" not in content_type:
-            self._log(f"  Skipping non-HTML content: {content_type}")
+            self._log(LogType.SKIP, f"  Skipping non-HTML content: {content_type}", url=url)
             return [], True
 
         soup = BeautifulSoup(response.text, "html.parser")
@@ -520,7 +572,7 @@ class DocsCrawler:
             if digest in self._seen_hashes:
                 existing_path = self._seen_hashes[digest]
                 self.stats.duplicates_skipped += 1
-                self._log(f"  DUPLICATE body: {url} → same as {existing_path}")
+                self._log(LogType.SKIP, f"  DUPLICATE body: {url} → same as {existing_path}", url=url)
 
                 links = []
                 for anchor in soup.find_all("a", href=True):
@@ -537,7 +589,7 @@ class DocsCrawler:
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
         output_path.write_text(full_content, encoding="utf-8")
-        self._log(f"  Saved: {output_path}")
+        self._log(LogType.SAVE, f"  Saved: {output_path}", url=url)
         self.stats.files_saved += 1
 
         links = []
@@ -563,7 +615,7 @@ class DocsCrawler:
             import traceback
 
             self.stats.crawler_error = traceback.format_exc()
-            self._log(f"FATAL ERROR: {e}", force=True)
+            self._log(LogType.ERROR, f"FATAL ERROR: {e}", force=True)
             raise
 
     def _crawl_impl(self) -> Tuple[int, bool]:
@@ -587,12 +639,12 @@ class DocsCrawler:
             while self.stats.paused:
                 time.sleep(0.1)
                 if self.stats.stop_requested:
-                    self._log("Crawl stopped by user", force=True)
+                    self._log(LogType.INFO, "Crawl stopped by user", force=True)
                     return self.pages_processed, start_url_success
 
             # Check for stop request
             if self.stats.stop_requested:
-                self._log("Crawl stopped by user", force=True)
+                self._log(LogType.INFO, "Crawl stopped by user", force=True)
                 return self.pages_processed, start_url_success
 
             if self.config.max_pages and self.pages_processed >= self.config.max_pages:
@@ -626,7 +678,7 @@ class DocsCrawler:
                     self.visited.add(link)
                     self.queue.append(link)
                     self.stats.queue_size = len(self.queue)
-                    self._log(f"  Queued: {link}")
+                    self._log(LogType.QUEUE, f"  Queued: {link}", url=link)
 
             if self.config.delay > 0 and self.queue:
                 time.sleep(self.config.delay)
