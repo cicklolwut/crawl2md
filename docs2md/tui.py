@@ -22,6 +22,150 @@ from .crawler import CrawlStats
 # Helper Functions
 # ============================================================================
 
+import re
+from urllib.parse import urlparse
+
+# Prefix like "Saved: ", "Fetching: ", "Queued: " (with optional leading spaces)
+_PREFIX_RE = re.compile(r"^(\s*[A-Za-z]+:\s+)")
+
+# Learned at runtime from the first URLs/paths we see
+_LOG_BASE_URL: str | None = None     # e.g. "http://dnd2024.wikidot.com"
+_LOG_HOST: str | None = None         # e.g. "dnd2024.wikidot.com"
+
+
+def _split_log_prefix(line: str) -> tuple[str, str]:
+    """Split a log line into (prefix, rest), where prefix includes the label."""
+    m = _PREFIX_RE.match(line)
+    if not m:
+        return "", line
+    prefix = m.group(1)
+    rest = line[m.end() :]
+    return prefix, rest
+
+
+def _normalize_log_rest(rest: str, show_full_urls: bool = False) -> str:
+    """
+    Remove base URL / base output directory from the 'rest' of a log line.
+
+    Rules:
+      - For HTTP(S) URLs, drop "scheme://host" and keep "/path[?query]" (unless show_full_urls=True).
+      - For filesystem paths that contain the host as a subdir,
+        drop everything up to the host so we get "/host/…/file.md".
+      - Fallback: keep only the last few path components so the tail is visible.
+
+    Args:
+        rest: The part of the log line after the prefix
+        show_full_urls: If True, keep full URLs; if False, strip base URL
+    """
+    global _LOG_BASE_URL, _LOG_HOST
+
+    s = rest.strip()
+
+    # HTTP(S) URL – strip scheme+host (unless show_full_urls is True)
+    if s.startswith(("http://", "https://")):
+        try:
+            parsed = urlparse(s)
+        except Exception:
+            return s
+        if parsed.scheme and parsed.netloc:
+            if _LOG_BASE_URL is None:
+                _LOG_BASE_URL = f"{parsed.scheme}://{parsed.netloc}"
+                _LOG_HOST = parsed.netloc
+
+            # If show_full_urls is True, return the full URL
+            if show_full_urls:
+                return s
+
+            # Otherwise, strip to just the path
+            path = parsed.path or "/"
+            if parsed.query:
+                path += "?" + parsed.query
+            return path or "/"
+
+    # Filesystem path containing the host – strip everything before host
+    if _LOG_HOST and _LOG_HOST in s:
+        idx = s.index(_LOG_HOST)
+        s2 = s[idx:]
+        if not s2.startswith("/"):
+            s2 = "/" + s2
+        return s2
+
+    # Generic filesystem-ish path – keep only the tail components
+    if "/" in s:
+        parts = [p for p in s.split("/") if p]
+        if not parts:
+            return s
+        # keep last 3 components by default
+        tail_parts = parts[-3:] if len(parts) > 3 else parts
+        return "/" + "/".join(tail_parts)
+
+    return s
+
+
+def log_line_truncate_preserve_prefix(line: str, max_length: int, show_full_urls: bool = False) -> str:
+    """
+    Format a log line for display:
+
+      - Keep the leading keyword prefix ("Saved: ", "Fetching: ", etc.).
+      - Strip base URL / base output directory from the rest (unless show_full_urls=True).
+      - Left-truncate the *rest* while preserving the prefix.
+
+    Example (max_length=30):
+        "Saved: /home/me/out/site/spell/illusion.md"
+            -> "Saved: .../spell/illusion.md"
+
+    Args:
+        line: The log line to format
+        max_length: Maximum length of the output
+        show_full_urls: If True, keep full URLs; if False, strip base URL
+    """
+    if max_length <= 0:
+        return ""
+
+    prefix, rest = _split_log_prefix(line)
+    rest = _normalize_log_rest(rest, show_full_urls)
+    base = prefix + rest
+
+    if len(base) <= max_length:
+        return base
+
+    # If there's almost no room after the prefix, just hard-cut
+    if max_length <= len(prefix) + 4:
+        return base[:max_length]
+
+    # prefix + "..." + tail(rest)
+    remaining = max_length - len(prefix) - 3
+    tail = rest[-remaining:] if remaining > 0 else ""
+    return prefix + "..." + tail
+
+
+def format_queue_url(url: str, max_length: int) -> str:
+    """
+    Format a queue URL/path, stripping base URL and output dir
+    and left-truncating as needed.
+    """
+    if max_length <= 0:
+        return ""
+    rest = _normalize_log_rest(url)
+    base = rest
+    if len(base) <= max_length:
+        return base
+    # simple left-truncation with "..."
+    if max_length <= 3:
+        return base[-max_length:]
+    return "..." + base[-(max_length - 3) :]
+
+def strip_base_url(url: str, base: str) -> str:
+    """
+    Remove the base URL (scheme+domain) from a URL.
+    Example:
+        base = "http://dnd2024.wikidot.com"
+        url  = "http://dnd2024.wikidot.com/spell/illusion"
+        -> "/spell/illusion"
+    """
+    if url.startswith(base):
+        return url[len(base):] or "/"
+    return url
 
 def is_error_line(line: str) -> bool:
     """
@@ -51,7 +195,8 @@ def is_main_log_line(line: str) -> bool:
     Determine if a log line should appear in the main log window.
 
     Filters for fetch/save activity lines while excluding errors
-    (which appear in the Errors window) and verbose debug info.
+    (which appear in the Errors window) and queued entries (which
+    appear in the Queue window).
 
     Args:
         line: Log line to check
@@ -62,24 +207,30 @@ def is_main_log_line(line: str) -> bool:
     Examples:
         is_main_log_line("Fetching: http://example.com") -> True
         is_main_log_line("  Saved: output.md") -> True
-        is_main_log_line("  Queued: http://example.com/page") -> True
+        is_main_log_line("  Queued: http://example.com/page") -> False (queued goes to Queue window)
         is_main_log_line("  Error fetching page") -> False (errors go to Errors window)
         is_main_log_line("DUPLICATE body: ...") -> True (useful info)
+        is_main_log_line("  Skipping asset: ...") -> True (useful info)
     """
     # Exclude errors - they go to the Errors window
     if is_error_line(line):
         return False
 
-    # Include lines with these patterns (fetch/save activity)
     line_lower = line.lower()
+
+    # Exclude queued entries - they go to the Queue window
+    if "queued:" in line_lower:
+        return False
+
+    # Include lines with these patterns (fetch/save activity)
     include_keywords = [
         "fetch",
         "saved",
         "wrote",
         "download",
-        "queued",
         "duplicate",
         "skipping",
+        "skipped",
     ]
 
     return any(keyword in line_lower for keyword in include_keywords)
@@ -440,6 +591,7 @@ def draw_help_overlay(stdscr: "curses.window", height: int, width: int) -> None:
         "",
         "Controls:",
         "  p          Pause/resume crawl",
+        "  u          Toggle URL display (paths/full)",
         "  q          Quit (exit TUI)",
         "",
         "Help:",
@@ -653,6 +805,78 @@ def draw_errors_window(
         pass  # Window too small
 
 
+def draw_main_log_window(
+    win: "curses.window",
+    inner_y: int,
+    inner_x: int,
+    filtered_log_lines: list[str],
+    scroll_offset: int,
+    visible_log_height: int,
+    show_full_urls: bool = False,
+) -> None:
+    """
+    Draw the main log window with scrollable log lines.
+
+    Args:
+        win: Curses window
+        inner_y: Y coordinate for first line of content
+        inner_x: X coordinate for content start
+        filtered_log_lines: Pre-filtered log lines for the main log
+        scroll_offset: Current scroll offset from newest line (0 = bottom)
+        visible_log_height: Number of visible log lines in the window
+        show_full_urls: If True, show full URLs; if False, show only paths
+    """
+    try:
+        height, width = win.getmaxyx()
+        max_line_width = width - inner_x - 1
+
+        # Very narrow window / no space
+        if max_line_width < 10 or visible_log_height <= 0:
+            return
+
+        total_lines = len(filtered_log_lines)
+
+        if total_lines == 0:
+            # Nothing to show
+            try:
+                win.addstr(inner_y, inner_x, "(no log entries yet)")
+            except curses.error:
+                pass
+            return
+
+        # Clamp scroll_offset in case caller forgot
+        max_scroll_offset = max(0, total_lines - visible_log_height)
+        scroll_offset = max(0, min(scroll_offset, max_scroll_offset))
+
+        # Determine slice of lines to render
+        newest_index = total_lines - 1
+        oldest_visible_index = max(
+            0,
+            newest_index - scroll_offset - visible_log_height + 1,
+        )
+        newest_visible_index = newest_index - scroll_offset
+
+        lines_to_show = filtered_log_lines[
+            oldest_visible_index : newest_visible_index + 1
+        ]
+
+        current_y = inner_y
+        for line in lines_to_show:
+            if current_y >= height - 1:
+                break
+            try:
+                display = log_line_truncate_preserve_prefix(line, max_line_width, show_full_urls)
+                win.addstr(current_y, inner_x, display)
+                current_y += 1
+            except curses.error:
+                # Skip if it doesn't fit
+                continue
+
+    except curses.error:
+        # Window too small, nothing to do
+        return
+
+
 def draw_queue_window(
     win: "curses.window",
     inner_y: int,
@@ -708,7 +932,9 @@ def draw_queue_window(
             try:
                 in_flight_info = f"Processing: {len(stats.in_flight)} URLs"
                 win.addstr(
-                    current_y, inner_x, truncate_string(in_flight_info, max_line_width)
+                    current_y,
+                    inner_x,
+                    truncate_string(in_flight_info, max_line_width),
                 )
                 current_y += 1
             except curses.error:
@@ -719,10 +945,8 @@ def draw_queue_window(
                 if current_y >= inner_y + available_lines:
                     break
                 try:
-                    url_display = f"  {url}"
-                    win.addstr(
-                        current_y, inner_x, truncate_string(url_display, max_line_width)
-                    )
+                    url_display = "  " + format_queue_url(url, max_line_width - 2)
+                    win.addstr(current_y, inner_x, url_display)
                     current_y += 1
                 except curses.error:
                     pass
@@ -742,99 +966,14 @@ def draw_queue_window(
                 if current_y >= inner_y + available_lines:
                     break
                 try:
-                    url_display = f"  {url}"
-                    win.addstr(
-                        current_y, inner_x, truncate_string(url_display, max_line_width)
-                    )
+                    url_display = "  " + format_queue_url(url, max_line_width - 2)
+                    win.addstr(current_y, inner_x, url_display)
                     current_y += 1
                 except curses.error:
                     pass
 
     except curses.error:
         pass  # Window too small
-
-
-def draw_main_log_window(
-    win: "curses.window",
-    inner_y: int,
-    inner_x: int,
-    stats: CrawlStats,
-    scroll_offset: int,
-    auto_scroll: bool,
-) -> int:
-    """
-    Draw the main log window with filtered logs and scrolling support.
-
-    Displays filtered log entries (fetch/save events) with scrolling.
-    Filters out errors (shown in Errors window) and verbose debug info.
-
-    Args:
-        win: Curses window to draw in
-        inner_y: Y coordinate for first line of content
-        inner_x: X coordinate for content start
-        stats: CrawlStats object with log_lines list
-        scroll_offset: Number of lines to scroll from bottom (0 = at bottom)
-        auto_scroll: If True, automatically scroll to follow new entries
-
-    Returns:
-        Number of visible filtered log lines (for scroll calculations)
-    """
-    try:
-        height, width = win.getmaxyx()
-        max_line_width = width - inner_x - 1  # Leave room for right border
-
-        if max_line_width < 10:
-            return 0  # Window too narrow
-
-        available_lines = height - inner_y - 1  # Leave room for bottom border
-
-        if available_lines <= 0:
-            return 0  # No room for content
-
-        # Filter log lines for main log window
-        filtered_lines = [line for line in stats.log_lines if is_main_log_line(line)]
-
-        # Check if there are any logs
-        if not filtered_lines:
-            try:
-                win.addstr(inner_y, inner_x, "(no logs yet)")
-            except curses.error:
-                pass
-            return 0
-
-        # Calculate scroll position
-        total_lines = len(filtered_lines)
-        max_scroll = max(0, total_lines - available_lines)
-
-        # If auto_scroll is enabled, show most recent lines
-        if auto_scroll:
-            scroll_offset = 0
-
-        # Clamp scroll_offset to valid range
-        scroll_offset = max(0, min(scroll_offset, max_scroll))
-
-        # Calculate which lines to show
-        # scroll_offset = 0 means show most recent lines (from the end)
-        # scroll_offset > 0 means scroll up into history
-        start_idx = max(0, total_lines - available_lines - scroll_offset)
-        end_idx = total_lines - scroll_offset
-
-        lines_to_show = filtered_lines[start_idx:end_idx]
-
-        # Draw log lines
-        for i, log_line in enumerate(lines_to_show):
-            if i >= available_lines:
-                break
-            try:
-                truncated_line = truncate_string(log_line, max_line_width)
-                win.addstr(inner_y + i, inner_x, truncated_line)
-            except curses.error:
-                pass  # Line doesn't fit, skip
-
-        return total_lines
-
-    except curses.error:
-        return 0  # Window too small
 
 
 def run_tui(config: Config, stats: CrawlStats, crawler_thread: threading.Thread) -> None:
@@ -913,6 +1052,12 @@ def _tui_loop(
     user_requested_exit = False
     crawl_done = False
 
+    # URL display toggle (False = show paths only, True = show full URLs)
+    show_full_urls = False
+
+    # Track if we need to redraw (for performance)
+    needs_redraw = True
+
     while not user_requested_exit:
         # 1. Filter new error lines from log
         current_log_count = len(stats.log_lines)
@@ -928,6 +1073,7 @@ def _tui_loop(
                 stats.error_lines = stats.error_lines[-max_error_lines:]
 
             last_log_index = current_log_count
+            needs_redraw = True  # New data arrived, redraw
 
         # 2. Determine crawl state
         # Check if crawler has finished (thread is dead and no error)
@@ -957,6 +1103,9 @@ def _tui_loop(
         # 5. Detect terminal resize and recreate windows
         if windows is None or height != prev_height or width != prev_width:
             prev_height, prev_width = height, width
+
+            # Clear screen on resize
+            stdscr.clear()
 
             # Compute layout
             rects, help_y = compute_layout(height, width)
@@ -993,18 +1142,19 @@ def _tui_loop(
                 # Reset scroll on resize to prevent out-of-bounds
                 scroll_offset = 0
                 auto_scroll = True
+                needs_redraw = True
             except curses.error:
                 # Terminal too small, skip this iteration
                 time.sleep(0.1)
                 continue
 
-        # 6. Clear all windows
-        stdscr.clear()
-        for win in windows.values():
-            try:
-                win.clear()
-            except curses.error:
-                pass
+        # 6. Clear windows only if needed (on redraw)
+        if needs_redraw:
+            for win in windows.values():
+                try:
+                    win.erase()  # Use erase() instead of clear() to avoid flicker
+                except curses.error:
+                    pass
 
         # 7. Filter main log lines for display and scroll calculations
         filtered_log_lines = [line for line in stats.log_lines if is_main_log_line(line)]
@@ -1048,7 +1198,15 @@ def _tui_loop(
             log_win = windows["log"]
             log_count = len(filtered_log_lines)
             inner_y, inner_x = draw_window_with_border(log_win, "Fetch", log_count)
-            draw_main_log_window(log_win, inner_y, inner_x, stats, scroll_offset, auto_scroll)
+            draw_main_log_window(
+                log_win,
+                inner_y,
+                inner_x,
+                filtered_log_lines,
+                scroll_offset,
+                visible_log_height,
+                show_full_urls,
+            )
 
         except curses.error:
             # Rendering error, skip
@@ -1056,7 +1214,7 @@ def _tui_loop(
 
         # 9. Render help line
         try:
-            help_text = "q:quit  p:pause  ↑/↓:scroll  PgUp/PgDn:page  h:help"
+            help_text = "q:quit  p:pause  u:url  ↑/↓:scroll  PgUp/PgDn:page  h:help"
             if crawl_done:
                 help_text += "  (finished - press q to exit)"
 
@@ -1084,16 +1242,20 @@ def _tui_loop(
             except curses.error:
                 pass
 
-        # 12. Refresh all windows
+        # 12. Refresh all windows using double-buffering to eliminate flicker
         try:
             for win in windows.values():
                 try:
-                    win.refresh()
+                    win.noutrefresh()
                 except curses.error:
                     pass
-            stdscr.refresh()
+            stdscr.noutrefresh()
+            curses.doupdate()  # Single screen update to eliminate flicker
         except curses.error:
             pass
+
+        # Reset redraw flag after successful render
+        needs_redraw = False
 
         # 13. Handle keyboard input
         try:
@@ -1105,53 +1267,70 @@ def _tui_loop(
             elif key == ord("h") or key == ord("H"):
                 # Toggle help overlay
                 show_help_overlay = not show_help_overlay
+                needs_redraw = True
             elif key == 27:  # Esc key
                 # Close help overlay if open
                 if show_help_overlay:
                     show_help_overlay = False
+                    needs_redraw = True
             elif key == ord("p") or key == ord("P"):
                 # Only allow pause/resume if crawl is not done
                 if not crawl_done:
                     stats.paused = not stats.paused
+                    needs_redraw = True
+            elif key == ord("u") or key == ord("U"):
+                # Toggle URL display (full URLs vs paths only)
+                show_full_urls = not show_full_urls
+                needs_redraw = True
             elif key == curses.KEY_UP:
                 # Scroll up (into history)
                 scroll_offset = min(scroll_offset + 1, max_scroll_offset)
                 auto_scroll = False
+                needs_redraw = True
             elif key == curses.KEY_DOWN:
                 # Scroll down (toward recent)
                 scroll_offset = max(scroll_offset - 1, 0)
                 if scroll_offset == 0:
                     auto_scroll = True
+                needs_redraw = True
             elif key == curses.KEY_PPAGE:  # Page Up
                 # Scroll up by half a page
                 scroll_step = max(1, visible_log_height // 2)
                 scroll_offset = min(scroll_offset + scroll_step, max_scroll_offset)
                 auto_scroll = False
+                needs_redraw = True
             elif key == curses.KEY_NPAGE:  # Page Down
                 # Scroll down by half a page
                 scroll_step = max(1, visible_log_height // 2)
                 scroll_offset = max(scroll_offset - scroll_step, 0)
                 if scroll_offset == 0:
                     auto_scroll = True
+                needs_redraw = True
             elif key == curses.KEY_HOME:
                 # Jump to top (oldest logs)
                 scroll_offset = max_scroll_offset
                 auto_scroll = False
+                needs_redraw = True
             elif key == curses.KEY_END:
                 # Jump to bottom (newest logs)
                 scroll_offset = 0
                 auto_scroll = True
+                needs_redraw = True
             elif key == curses.KEY_MOUSE:
                 # Handle mouse events (scroll wheel)
                 try:
                     _, _, _, _, button = curses.getmouse()
+                    # BUTTON4_PRESSED is scroll up (into history)
+                    # On different systems, scroll down can be BUTTON5_PRESSED or 2097152
                     if button == curses.BUTTON4_PRESSED:  # Scroll wheel up
                         scroll_offset = min(scroll_offset + 3, max_scroll_offset)
                         auto_scroll = False
-                    elif button == 65536:  # Scroll wheel down (on some systems)
+                        needs_redraw = True
+                    elif button == 2097152 or button == getattr(curses, 'BUTTON5_PRESSED', 2097152):  # Scroll wheel down
                         scroll_offset = max(scroll_offset - 3, 0)
                         if scroll_offset == 0:
                             auto_scroll = True
+                        needs_redraw = True
                 except:
                     pass
         except:
