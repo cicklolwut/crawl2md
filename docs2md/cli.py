@@ -129,14 +129,7 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
         "--dedupe",
         action="store_true",
         default=None,
-        help="Enable content deduplication to skip duplicate pages",
-    )
-
-    parser.add_argument(
-        "--dedupe-scope",
-        choices=["body"],
-        dest="dedupe_scope",
-        help="Deduplication scope: body = markdown body only (default: body)",
+        help="Enable content deduplication to skip pages with identical markdown body (ignores frontmatter differences)",
     )
 
     parser.add_argument(
@@ -190,7 +183,6 @@ def main(args: Optional[List[str]] = None) -> int:
         "verbose": parsed.verbose,
         "no_tui": parsed.no_tui,
         "dedupe": parsed.dedupe,
-        "dedupe_scope": parsed.dedupe_scope,
         "scroll_lines": parsed.scroll_lines,
         "max_log_lines": parsed.max_log_lines,
     }

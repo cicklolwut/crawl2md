@@ -685,6 +685,8 @@ class DocsCrawler:
         output_path = self.url_to_filepath(url)
 
         if self.config.dedupe:
+            # Dedupe compares markdown body only, ignoring frontmatter
+            # (timestamps/metadata vary even for identical content)
             markdown_body = self._extract_markdown_body(full_content)
             digest = sha256(markdown_body.encode("utf-8")).hexdigest()
 

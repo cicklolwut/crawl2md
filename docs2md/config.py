@@ -29,6 +29,7 @@ class Config:
     """Configuration container for docs2md.
 
     TUI is the default interface. Set no_tui=True to use plain terminal output.
+    Dedupe compares markdown body content only, ignoring frontmatter differences.
     """
 
     start_url: Optional[str] = None
@@ -44,7 +45,6 @@ class Config:
     verbose: bool = False
     no_tui: bool = False
     dedupe: bool = False
-    dedupe_scope: str = "body"
     scroll_lines: int = 0
     max_log_lines: int = 0
 
@@ -133,7 +133,6 @@ def load_env_config() -> Dict[str, Any]:
     - DOCS2MD_VERBOSE
     - DOCS2MD_NO_TUI
     - DOCS2MD_DEDUPE
-    - DOCS2MD_DEDUPE_SCOPE
     - DOCS2MD_SCROLL_LINES
     - DOCS2MD_MAX_LOG_LINES
 
@@ -194,9 +193,6 @@ def load_env_config() -> Dict[str, Any]:
 
     if "DOCS2MD_DEDUPE" in os.environ:
         config["dedupe"] = parse_bool_env(os.environ["DOCS2MD_DEDUPE"])
-
-    if "DOCS2MD_DEDUPE_SCOPE" in os.environ:
-        config["dedupe_scope"] = os.environ["DOCS2MD_DEDUPE_SCOPE"]
 
     if "DOCS2MD_SCROLL_LINES" in os.environ:
         try:

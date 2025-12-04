@@ -23,6 +23,8 @@ docs2md \- crawl documentation websites and convert to Markdown
 .RB [ \-\-user\-agent
 .IR STRING ]
 .RB [ \-v | \-\-verbose ]
+.RB [ \-\-no\-tui ]
+.RB [ \-\-dedupe ]
 .RB [ \-\-version ]
 .SH DESCRIPTION
 .B docs2md
@@ -77,6 +79,16 @@ Custom User-Agent header for HTTP requests. Default: \fBdocs2md/0.1.0
 .BR \-v ", " \-\-verbose
 Enable verbose logging to stderr. Shows additional information about skipped
 URLs, queued links, and processing details.
+.TP
+.B \-\-no\-tui
+Disable TUI (curses interface), use plain terminal output instead. By default,
+docs2md launches with an interactive TUI showing crawl progress. Use this flag
+for plain output suitable for logging or non-interactive environments.
+.TP
+.B \-\-dedupe
+Enable content deduplication to skip pages with identical markdown body content.
+Frontmatter (YAML metadata) is ignored when comparing pages, since timestamps
+and other metadata vary even for identical content.
 .TP
 .B \-\-version
 Print the version number and exit.
@@ -144,6 +156,18 @@ Custom User-Agent string.
 .TP
 .B DOCS2MD_VERBOSE
 Enable verbose mode (set to "1" or "true").
+.TP
+.B DOCS2MD_NO_TUI
+Disable TUI (set to "1" or "true").
+.TP
+.B DOCS2MD_DEDUPE
+Enable content deduplication (set to "1" or "true").
+.TP
+.B DOCS2MD_SCROLL_LINES
+Number of lines to scroll per keypress in TUI (0 = auto).
+.TP
+.B DOCS2MD_MAX_LOG_LINES
+Maximum log buffer size in TUI (0 = unlimited).
 .SH EXAMPLES
 Crawl an entire documentation site:
 .PP
