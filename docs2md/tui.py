@@ -32,19 +32,24 @@ class FormField:
     required: bool = False
     field_type: str = "text"  # "text", "bool", "number"
     placeholder: str = ""
+    expandable: bool = False  # If True, field shows as toggle + sub-field when expanded
+    default_value: str = ""   # Default value when toggle is No/collapsed
 
 
 # Form field definitions in display order
 CONFIG_FORM_FIELDS: List[FormField] = [
+    # Always visible fields
     FormField("start_url", "Start URL *", required=True, placeholder="ex: https://docs.example.com"),
-    FormField("output", "Output Dir", placeholder="default: docs-md"),
-    FormField("tags", "Tags", placeholder="ex: api,guide,reference"),
-    FormField("restrict_prefix", "Restrict Prefix", placeholder="ex: /docs"),
-    FormField("exclude_patterns", "Exclude Patterns", placeholder="ex: *.php,/admin/*"),
-    FormField("delay", "Delay (sec)", field_type="number", placeholder="default: 0.3"),
-    FormField("max_pages", "Max Pages", field_type="number", placeholder="empty = unlimited"),
-    FormField("user_agent", "User Agent", placeholder="default: docs2md/0.1.0"),
+    FormField("output", "Output Dir", placeholder="default: docs-md", default_value="docs-md"),
     FormField("dedupe", "Dedupe", field_type="bool"),
+
+    # Expandable fields (toggle + value)
+    FormField("tags", "Tags", expandable=True, placeholder="ex: api,guide,reference", default_value=""),
+    FormField("restrict_prefix", "Restrict Prefix", expandable=True, placeholder="ex: /docs", default_value=""),
+    FormField("exclude_patterns", "Exclude Patterns", expandable=True, placeholder="ex: *.php,/admin/*", default_value=""),
+    FormField("delay", "Delay (sec)", field_type="number", expandable=True, placeholder="default: 0.3", default_value="0.3"),
+    FormField("max_pages", "Max Pages", field_type="number", expandable=True, placeholder="empty = unlimited", default_value=""),
+    FormField("user_agent", "User Agent", expandable=True, placeholder="default: docs2md/0.1.0", default_value=""),
 ]
 
 
@@ -53,10 +58,12 @@ class ConfigFormState:
     """State for the config form UI."""
     field_index: int = 0                           # Currently selected field
     values: Dict[str, str] = field(default_factory=dict)  # Field values as strings
+    expanded: Dict[str, bool] = field(default_factory=dict)  # Expansion state for expandable fields
     edit_mode: bool = False                        # Currently editing a field
     cursor_pos: int = 0                            # Cursor position in edit mode
     submitted: bool = False                        # User pressed submit
     cancelled: bool = False                        # User pressed cancel
+    on_subfield: bool = False                      # True if cursor is on sub-field, False if on toggle
 
     def current_field(self) -> FormField:
         """Get the currently selected field."""
@@ -71,14 +78,38 @@ class ConfigFormState:
         self.values[self.current_field().name] = value
 
     def move_up(self) -> None:
-        """Move selection up."""
+        """Move selection up, handling sub-fields."""
+        current_field = CONFIG_FORM_FIELDS[self.field_index]
+
+        # If on sub-field, move to parent toggle
+        if self.on_subfield:
+            self.on_subfield = False
+            return
+
+        # Otherwise, move to previous field/sub-field
         if self.field_index > 0:
             self.field_index -= 1
+            # Check if new field is expandable and expanded
+            new_field = CONFIG_FORM_FIELDS[self.field_index]
+            if new_field.expandable and self.expanded.get(new_field.name, False):
+                # Land on sub-field when moving up to expanded field
+                self.on_subfield = True
+            else:
+                self.on_subfield = False
 
     def move_down(self) -> None:
-        """Move selection down."""
+        """Move selection down, handling sub-fields."""
+        current_field = CONFIG_FORM_FIELDS[self.field_index]
+
+        # If on toggle of expanded field, move to sub-field
+        if current_field.expandable and self.expanded.get(current_field.name, False) and not self.on_subfield:
+            self.on_subfield = True
+            return
+
+        # Otherwise, move to next field
         if self.field_index < len(CONFIG_FORM_FIELDS) - 1:
             self.field_index += 1
+            self.on_subfield = False
 
     @classmethod
     def from_config(cls, config: Config) -> "ConfigFormState":
@@ -94,7 +125,20 @@ class ConfigFormState:
             "user_agent": config.user_agent or "",
             "dedupe": "yes" if config.dedupe else "no",
         }
-        return cls(values=values)
+
+        # Initialize expanded state from config values
+        # If a value exists and differs from default, auto-expand
+        expanded = {}
+        for form_field in CONFIG_FORM_FIELDS:
+            if form_field.expandable:
+                val = values.get(form_field.name, "")
+                # Expand if value is non-empty and different from default
+                if val and val != form_field.default_value:
+                    expanded[form_field.name] = True
+                else:
+                    expanded[form_field.name] = False
+
+        return cls(values=values, expanded=expanded)
 
 
 # ============================================================================
@@ -838,7 +882,8 @@ def draw_config_form(
     Draw the configuration form for pre-crawl setup.
 
     Renders a centered form with labeled fields, visual selection indicator,
-    and help line showing available keybinds.
+    and help line showing available keybinds. Expandable fields show as toggles
+    with indented sub-fields when expanded.
 
     Args:
         stdscr: Curses window to draw in
@@ -850,10 +895,14 @@ def draw_config_form(
     LABEL_WIDTH = 18  # Width for field labels
     MIN_VALUE_WIDTH = 30  # Minimum width for value field
     FORM_PADDING = 4  # Padding from edges
+    SUBFIELD_INDENT = 2  # Indentation for sub-fields
 
     # Calculate form dimensions
     form_width = min(width - FORM_PADDING * 2, LABEL_WIDTH + MIN_VALUE_WIDTH + 10)
-    form_height = len(CONFIG_FORM_FIELDS) + 6  # Fields + title + help + borders
+
+    # Count expanded sub-fields for height calculation
+    expanded_count = sum(1 for f in CONFIG_FORM_FIELDS if f.expandable and state.expanded.get(f.name, False))
+    form_height = len(CONFIG_FORM_FIELDS) + expanded_count + 6  # Fields + sub-fields + title + help + borders
 
     # Center the form
     start_x = max(FORM_PADDING, (width - form_width) // 2)
@@ -881,9 +930,11 @@ def draw_config_form(
 
         # Draw each field
         field_start_y = start_y + 3
+        y_pos = field_start_y
+
         for i, form_field in enumerate(CONFIG_FORM_FIELDS):
-            y_pos = field_start_y + i
             is_selected = (i == state.field_index)
+            is_expanded = state.expanded.get(form_field.name, False)
 
             # Get field value
             value = state.values.get(form_field.name, "")
@@ -891,71 +942,158 @@ def draw_config_form(
             # Format label (right-aligned)
             label = f"{form_field.label:>{LABEL_WIDTH}}: "
 
-            # Format value display
-            if form_field.field_type == "bool":
-                # Boolean: show [Yes] / [No] toggle
-                if value.lower() in ("yes", "true", "1"):
+            # Handle expandable fields (toggle + sub-field)
+            if form_field.expandable:
+                # Draw toggle line
+                toggle_value = "Yes" if is_expanded else "No"
+                if is_expanded:
                     display_value = "[Yes]  No "
                 else:
                     display_value = " Yes  [No]"
-            else:
-                # Text/number: show value or placeholder
-                if value:
-                    display_value = value
-                else:
-                    display_value = form_field.placeholder
 
-                # Truncate if needed
-                if len(display_value) > value_width:
-                    display_value = display_value[:value_width - 3] + "..."
+                try:
+                    # Draw label
+                    label_attr = curses.A_BOLD if is_selected and not state.on_subfield else curses.A_NORMAL
+                    stdscr.addstr(y_pos, start_x, label, label_attr)
 
-            try:
-                # Draw label
-                label_attr = curses.A_BOLD if is_selected else curses.A_NORMAL
-                stdscr.addstr(y_pos, start_x, label, label_attr)
-
-                # Draw value
-                value_x = start_x + len(label)
-                if is_selected:
-                    if state.edit_mode:
-                        # Edit mode: show value with cursor
-                        if form_field.field_type != "bool":
-                            # Draw the value
-                            edit_value = value if value else ""
-                            # Ensure cursor is within bounds
-                            cursor_pos = min(state.cursor_pos, len(edit_value))
-
-                            # Draw text before cursor
-                            if cursor_pos > 0:
-                                stdscr.addstr(y_pos, value_x, edit_value[:cursor_pos])
-
-                            # Draw cursor position (highlighted)
-                            cursor_char = edit_value[cursor_pos] if cursor_pos < len(edit_value) else " "
-                            stdscr.addstr(y_pos, value_x + cursor_pos, cursor_char, curses.A_REVERSE)
-
-                            # Draw text after cursor
-                            if cursor_pos < len(edit_value) - 1:
-                                stdscr.addstr(y_pos, value_x + cursor_pos + 1, edit_value[cursor_pos + 1:])
-                        else:
-                            stdscr.addstr(y_pos, value_x, display_value, curses.A_REVERSE)
-                    else:
-                        # Selected but not editing: highlight the whole value area
+                    # Draw toggle value
+                    value_x = start_x + len(label)
+                    if is_selected and not state.on_subfield:
+                        # Highlight toggle when selected
                         padded_value = display_value.ljust(value_width)[:value_width]
                         stdscr.addstr(y_pos, value_x, padded_value, curses.A_REVERSE)
-                else:
-                    # Not selected
-                    if value:
-                        stdscr.addstr(y_pos, value_x, display_value)
                     else:
-                        # Show placeholder in muted grey (A_DIM unreliable)
-                        dim_attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
-                        stdscr.addstr(y_pos, value_x, display_value, dim_attr)
+                        stdscr.addstr(y_pos, value_x, display_value)
+                except curses.error:
+                    pass
 
-            except curses.error:
-                pass
+                y_pos += 1
+
+                # Draw sub-field if expanded
+                if is_expanded:
+                    subfield_label = f"{'':>{LABEL_WIDTH-SUBFIELD_INDENT}}  ↳ "
+                    subfield_value_x = start_x + SUBFIELD_INDENT + len(subfield_label)
+
+                    # Format sub-field display
+                    if value:
+                        display_subvalue = value
+                    else:
+                        display_subvalue = form_field.placeholder
+
+                    # Truncate if needed
+                    avail_width = value_width - SUBFIELD_INDENT
+                    if len(display_subvalue) > avail_width:
+                        display_subvalue = display_subvalue[:avail_width - 3] + "..."
+
+                    try:
+                        # Draw sub-field label
+                        dim_attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
+                        subfield_label_attr = curses.A_BOLD if is_selected and state.on_subfield else dim_attr
+                        stdscr.addstr(y_pos, start_x + SUBFIELD_INDENT, subfield_label, subfield_label_attr)
+
+                        # Draw sub-field value
+                        if is_selected and state.on_subfield:
+                            if state.edit_mode:
+                                # Edit mode: show value with cursor
+                                edit_value = value if value else ""
+                                cursor_pos = min(state.cursor_pos, len(edit_value))
+
+                                # Draw text before cursor
+                                if cursor_pos > 0:
+                                    stdscr.addstr(y_pos, subfield_value_x, edit_value[:cursor_pos])
+
+                                # Draw cursor position (highlighted)
+                                cursor_char = edit_value[cursor_pos] if cursor_pos < len(edit_value) else " "
+                                stdscr.addstr(y_pos, subfield_value_x + cursor_pos, cursor_char, curses.A_REVERSE)
+
+                                # Draw text after cursor
+                                if cursor_pos < len(edit_value) - 1:
+                                    stdscr.addstr(y_pos, subfield_value_x + cursor_pos + 1, edit_value[cursor_pos + 1:])
+                            else:
+                                # Selected but not editing: highlight the whole value area
+                                padded_subvalue = display_subvalue.ljust(avail_width)[:avail_width]
+                                stdscr.addstr(y_pos, subfield_value_x, padded_subvalue, curses.A_REVERSE)
+                        else:
+                            # Not selected
+                            if value:
+                                stdscr.addstr(y_pos, subfield_value_x, display_subvalue)
+                            else:
+                                # Show placeholder in muted grey
+                                stdscr.addstr(y_pos, subfield_value_x, display_subvalue, dim_attr)
+                    except curses.error:
+                        pass
+
+                    y_pos += 1
+
+            # Handle non-expandable fields
+            else:
+                # Format value display
+                if form_field.field_type == "bool":
+                    # Boolean: show [Yes] / [No] toggle
+                    if value.lower() in ("yes", "true", "1"):
+                        display_value = "[Yes]  No "
+                    else:
+                        display_value = " Yes  [No]"
+                else:
+                    # Text/number: show value or placeholder
+                    if value:
+                        display_value = value
+                    else:
+                        display_value = form_field.placeholder
+
+                    # Truncate if needed
+                    if len(display_value) > value_width:
+                        display_value = display_value[:value_width - 3] + "..."
+
+                try:
+                    # Draw label
+                    label_attr = curses.A_BOLD if is_selected else curses.A_NORMAL
+                    stdscr.addstr(y_pos, start_x, label, label_attr)
+
+                    # Draw value
+                    value_x = start_x + len(label)
+                    if is_selected:
+                        if state.edit_mode:
+                            # Edit mode: show value with cursor
+                            if form_field.field_type != "bool":
+                                # Draw the value
+                                edit_value = value if value else ""
+                                # Ensure cursor is within bounds
+                                cursor_pos = min(state.cursor_pos, len(edit_value))
+
+                                # Draw text before cursor
+                                if cursor_pos > 0:
+                                    stdscr.addstr(y_pos, value_x, edit_value[:cursor_pos])
+
+                                # Draw cursor position (highlighted)
+                                cursor_char = edit_value[cursor_pos] if cursor_pos < len(edit_value) else " "
+                                stdscr.addstr(y_pos, value_x + cursor_pos, cursor_char, curses.A_REVERSE)
+
+                                # Draw text after cursor
+                                if cursor_pos < len(edit_value) - 1:
+                                    stdscr.addstr(y_pos, value_x + cursor_pos + 1, edit_value[cursor_pos + 1:])
+                            else:
+                                stdscr.addstr(y_pos, value_x, display_value, curses.A_REVERSE)
+                        else:
+                            # Selected but not editing: highlight the whole value area
+                            padded_value = display_value.ljust(value_width)[:value_width]
+                            stdscr.addstr(y_pos, value_x, padded_value, curses.A_REVERSE)
+                    else:
+                        # Not selected
+                        if value:
+                            stdscr.addstr(y_pos, value_x, display_value)
+                        else:
+                            # Show placeholder in muted grey (A_DIM unreliable)
+                            dim_attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
+                            stdscr.addstr(y_pos, value_x, display_value, dim_attr)
+
+                except curses.error:
+                    pass
+
+                y_pos += 1
 
         # Draw separator before help
-        help_y = field_start_y + len(CONFIG_FORM_FIELDS) + 1
+        help_y = y_pos + 1
         try:
             stdscr.addstr(help_y, start_x, "─" * form_width)
         except curses.error:
@@ -1533,6 +1671,7 @@ def _config_form_loop(stdscr: "curses.window", config: Config) -> Optional[Confi
         curses.init_pair(1, curses.COLOR_GREEN, -1)
         curses.init_pair(2, curses.COLOR_YELLOW, -1)
         curses.init_pair(3, curses.COLOR_RED, -1)
+        curses.init_pair(4, curses.COLOR_CYAN, -1)
         # Dim/grey fallback - A_DIM often not in sgr capability
         term_colors = curses.tigetnum('colors')
         if term_colors >= 256:
@@ -1607,8 +1746,21 @@ def _config_form_loop(stdscr: "curses.window", config: Config) -> Optional[Confi
                 # Previous field
                 state.move_up()
             elif key == ord('\n') or key == curses.KEY_ENTER or key == 10:
-                # Enter: edit or toggle
-                if current_field.field_type == "bool":
+                # Enter: handle based on field type and position
+                if current_field.expandable:
+                    if state.on_subfield:
+                        # On sub-field: enter edit mode
+                        state.edit_mode = True
+                        pre_edit_value = state.current_value()
+                        state.cursor_pos = len(pre_edit_value)
+                    else:
+                        # On toggle: toggle expanded state
+                        is_expanded = state.expanded.get(current_field.name, False)
+                        state.expanded[current_field.name] = not is_expanded
+                        # If toggling to Yes, auto-expand and move to sub-field
+                        if not is_expanded:
+                            state.on_subfield = True
+                elif current_field.field_type == "bool":
                     # Toggle boolean
                     current_val = state.values.get(current_field.name, "no")
                     if current_val.lower() in ("yes", "true", "1"):
@@ -1616,13 +1768,21 @@ def _config_form_loop(stdscr: "curses.window", config: Config) -> Optional[Confi
                     else:
                         state.values[current_field.name] = "yes"
                 else:
-                    # Enter edit mode
+                    # Enter edit mode for text/number fields
                     state.edit_mode = True
                     pre_edit_value = state.current_value()
                     state.cursor_pos = len(pre_edit_value)
             elif key == ord(' '):
-                # Space: toggle boolean fields
-                if current_field.field_type == "bool":
+                # Space: toggle boolean fields and expandable toggles
+                if current_field.expandable and not state.on_subfield:
+                    # Toggle expanded state
+                    is_expanded = state.expanded.get(current_field.name, False)
+                    state.expanded[current_field.name] = not is_expanded
+                    # If toggling to Yes, auto-expand and move to sub-field
+                    if not is_expanded:
+                        state.on_subfield = True
+                elif current_field.field_type == "bool":
+                    # Toggle boolean
                     current_val = state.values.get(current_field.name, "no")
                     if current_val.lower() in ("yes", "true", "1"):
                         state.values[current_field.name] = "no"
@@ -1686,6 +1846,9 @@ def _build_config_from_state(base_config: Config, state: ConfigFormState) -> Con
     """
     Build a Config object from form state.
 
+    For expandable fields, only use values when toggle is expanded (Yes).
+    When collapsed (No), use default values.
+
     Args:
         base_config: Base config with defaults
         state: Form state with user values
@@ -1696,24 +1859,41 @@ def _build_config_from_state(base_config: Config, state: ConfigFormState) -> Con
     # Start with a copy of base config values
     values = state.values
 
-    # Parse tags (comma-separated)
-    tags_str = values.get("tags", "").strip()
+    # Helper to get value only if field is expanded
+    def get_expanded_value(field_name: str, default: str = "") -> str:
+        """Get value for expandable field, or default if collapsed."""
+        # Find the field
+        field = next((f for f in CONFIG_FORM_FIELDS if f.name == field_name), None)
+        if field and field.expandable:
+            # Only use value if expanded
+            if state.expanded.get(field_name, False):
+                return values.get(field_name, "").strip()
+            else:
+                # Use field's default_value
+                return field.default_value
+        else:
+            # Non-expandable field, always use value
+            return values.get(field_name, "").strip()
+
+    # Parse tags (comma-separated) - only if expanded
+    tags_str = get_expanded_value("tags")
     tags = [t.strip() for t in tags_str.split(",") if t.strip()] if tags_str else []
 
-    # Parse exclude patterns (comma-separated)
-    patterns_str = values.get("exclude_patterns", "").strip()
+    # Parse exclude patterns (comma-separated) - only if expanded
+    patterns_str = get_expanded_value("exclude_patterns")
     exclude_patterns = [p.strip() for p in patterns_str.split(",") if p.strip()] if patterns_str else []
 
-    # Parse delay
+    # Parse delay - only if expanded
+    delay_str = get_expanded_value("delay", "0.3")
     try:
-        delay = float(values.get("delay", "0.3"))
+        delay = float(delay_str) if delay_str else 0.3
         if delay < 0:
             delay = 0.3
     except ValueError:
         delay = 0.3
 
-    # Parse max_pages
-    max_pages_str = values.get("max_pages", "").strip()
+    # Parse max_pages - only if expanded
+    max_pages_str = get_expanded_value("max_pages")
     try:
         max_pages = int(max_pages_str) if max_pages_str else None
         if max_pages is not None and max_pages <= 0:
@@ -1721,7 +1901,15 @@ def _build_config_from_state(base_config: Config, state: ConfigFormState) -> Con
     except ValueError:
         max_pages = None
 
-    # Parse dedupe
+    # Parse user_agent - only if expanded
+    user_agent_str = get_expanded_value("user_agent")
+    user_agent = user_agent_str if user_agent_str else base_config.user_agent
+
+    # Parse restrict_prefix - only if expanded
+    restrict_prefix_str = get_expanded_value("restrict_prefix")
+    restrict_prefix = restrict_prefix_str if restrict_prefix_str else None
+
+    # Parse dedupe (non-expandable, always use)
     dedupe_val = values.get("dedupe", "no").lower()
     dedupe = dedupe_val in ("yes", "true", "1")
 
@@ -1730,12 +1918,12 @@ def _build_config_from_state(base_config: Config, state: ConfigFormState) -> Con
         base_url=base_config.base_url,  # Keep base_url from original
         output=os.path.expanduser(values.get("output", "").strip()) or "docs-md",
         tags=tags,
-        restrict_prefix=values.get("restrict_prefix", "").strip() or None,
+        restrict_prefix=restrict_prefix,
         exclude_patterns=exclude_patterns,
         delay=delay,
         max_pages=max_pages,
         no_frontmatter=base_config.no_frontmatter,
-        user_agent=values.get("user_agent", "").strip() or base_config.user_agent,
+        user_agent=user_agent,
         verbose=base_config.verbose,
         no_tui=False,  # Config form is TUI, so TUI is enabled
         dedupe=dedupe,
