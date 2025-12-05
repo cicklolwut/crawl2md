@@ -49,6 +49,47 @@ class Config:
     max_log_lines: int = 0
 
 
+@dataclass
+class Profile:
+    """Named configuration profile.
+
+    Profiles store partial configuration values that can be loaded
+    and applied to the base configuration. Values set to None are
+    not overridden when the profile is applied.
+    """
+
+    name: str
+    start_url: Optional[str] = None
+    base_url: Optional[str] = None
+    output: Optional[str] = None
+    tags: Optional[List[str]] = None
+    restrict_prefix: Optional[str] = None
+    exclude_patterns: Optional[List[str]] = None
+    delay: Optional[float] = None
+    max_pages: Optional[int] = None
+    no_frontmatter: Optional[bool] = None
+    user_agent: Optional[str] = None
+    verbose: Optional[bool] = None
+    no_tui: Optional[bool] = None
+    dedupe: Optional[bool] = None
+    scroll_lines: Optional[int] = None
+    max_log_lines: Optional[int] = None
+
+
+@dataclass
+class SavedValues:
+    """Container for saved/commonly-used configuration values.
+
+    These values are presented as multi-select options in the TUI
+    to reduce repetitive typing.
+    """
+
+    tags: List[str] = field(default_factory=list)
+    restrict_prefixes: List[str] = field(default_factory=list)
+    exclude_patterns: List[str] = field(default_factory=list)
+    user_agents: List[str] = field(default_factory=list)
+
+
 def find_config_file() -> Optional[Path]:
     """
     Search for docs2md.toml in standard locations.
@@ -108,6 +149,108 @@ def load_config_file(path: Optional[Path] = None) -> Dict[str, Any]:
         return {}
     except Exception:
         return {}
+
+
+def load_profiles(path: Optional[Path] = None) -> Dict[str, Profile]:
+    """
+    Load configuration profiles from TOML file.
+
+    Profiles are stored in [profiles.*] sections, e.g.:
+        [profiles.work-docs]
+        tags = ["internal"]
+        delay = 0.5
+
+    Args:
+        path: Explicit path to config file. If None, searches standard locations.
+
+    Returns:
+        Dictionary mapping profile names to Profile objects.
+        Empty dict if no profiles found or tomllib not available.
+    """
+    if tomllib is None:
+        return {}
+
+    if path is None:
+        path = find_config_file()
+
+    if path is None or not path.is_file():
+        return {}
+
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        print(f"Warning: TOML syntax error in {path}: {e}", file=sys.stderr)
+        return {}
+    except Exception:
+        return {}
+
+    profiles = {}
+    profiles_section = data.get("profiles", {})
+
+    for name, profile_data in profiles_section.items():
+        if not isinstance(profile_data, dict):
+            continue
+
+        profile = Profile(name=name)
+
+        # Map TOML values to Profile attributes
+        for key, value in profile_data.items():
+            if hasattr(profile, key):
+                setattr(profile, key, value)
+
+        profiles[name] = profile
+
+    return profiles
+
+
+def load_saved_values(path: Optional[Path] = None) -> SavedValues:
+    """
+    Load saved/commonly-used values from TOML file.
+
+    Saved values are stored in [saved] section, e.g.:
+        [saved]
+        tags = ["api", "guide", "reference"]
+        restrict_prefixes = ["/docs", "/api"]
+        exclude_patterns = ["*.php", "/admin/*"]
+        user_agents = ["docs2md/0.1.0", "Mozilla/5.0"]
+
+    Args:
+        path: Explicit path to config file. If None, searches standard locations.
+
+    Returns:
+        SavedValues object with lists of saved options.
+        Empty lists if no saved values found or tomllib not available.
+    """
+    if tomllib is None:
+        return SavedValues()
+
+    if path is None:
+        path = find_config_file()
+
+    if path is None or not path.is_file():
+        return SavedValues()
+
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        print(f"Warning: TOML syntax error in {path}: {e}", file=sys.stderr)
+        return SavedValues()
+    except Exception:
+        return SavedValues()
+
+    saved_section = data.get("saved", {})
+
+    # Extract saved values, defaulting to empty lists
+    saved = SavedValues(
+        tags=saved_section.get("tags", []),
+        restrict_prefixes=saved_section.get("restrict_prefixes", []),
+        exclude_patterns=saved_section.get("exclude_patterns", []),
+        user_agents=saved_section.get("user_agents", []),
+    )
+
+    return saved
 
 
 def parse_bool_env(value: str) -> bool:
@@ -253,18 +396,37 @@ def merge_configs(
     return config
 
 
-def resolve_config(cli_args: Dict[str, Any]) -> Config:
+def resolve_config(cli_args: Dict[str, Any], profile_name: Optional[str] = None) -> Config:
     """
     Resolve final configuration from all sources.
 
+    Precedence (highest to lowest):
+    CLI > Environment > Profile > Config file > Defaults
+
     Args:
         cli_args: Dictionary of CLI argument values (may contain None for unset options)
+        profile_name: Optional profile name to load and apply
 
     Returns:
         Final merged Config object.
     """
     file_config = load_config_file()
     env_config = load_env_config()
+
+    # Load and apply profile if specified
+    if profile_name:
+        profiles = load_profiles()
+        if profile_name in profiles:
+            profile = profiles[profile_name]
+            # Convert profile to config dict, excluding None values
+            profile_config = {}
+            for key in dir(profile):
+                if not key.startswith("_") and key != "name":
+                    value = getattr(profile, key)
+                    if value is not None:
+                        profile_config[key] = value
+            # Merge profile into file config (profile takes precedence)
+            file_config = {**file_config, **profile_config}
 
     cli_config = {k: v for k, v in cli_args.items() if v is not None}
 
@@ -275,3 +437,159 @@ def resolve_config(cli_args: Dict[str, Any]) -> Config:
         del cli_config["exclude_patterns"]
 
     return merge_configs(file_config, env_config, cli_config)
+
+
+def save_profile(profile_name: str, config: Config, path: Optional[Path] = None) -> bool:
+    """
+    Save current configuration as a named profile to TOML file.
+
+    Creates or updates a [profiles.<name>] section in the config file.
+    If the file doesn't exist, creates it in the current directory.
+
+    Args:
+        profile_name: Name for the profile
+        config: Configuration to save
+        path: Optional path to config file. If None, uses current directory.
+
+    Returns:
+        True if save succeeded, False otherwise.
+    """
+    if path is None:
+        path = Path.cwd() / "docs2md.toml"
+
+    # Read existing config or start fresh
+    existing_data = {}
+    if path.is_file():
+        if tomllib is None:
+            print("Warning: tomllib not available, cannot save profile", file=sys.stderr)
+            return False
+
+        try:
+            with open(path, "rb") as f:
+                existing_data = tomllib.load(f)
+        except Exception as e:
+            print(f"Warning: Could not read existing config: {e}", file=sys.stderr)
+            # Continue with empty data - will overwrite file
+
+    # Ensure profiles section exists
+    if "profiles" not in existing_data:
+        existing_data["profiles"] = {}
+
+    # Build profile data from config (only non-default values)
+    profile_data = {}
+
+    if config.start_url:
+        profile_data["start_url"] = config.start_url
+    if config.base_url:
+        profile_data["base_url"] = config.base_url
+    if config.output and config.output != "docs-md":
+        profile_data["output"] = config.output
+    if config.tags:
+        profile_data["tags"] = config.tags
+    if config.restrict_prefix:
+        profile_data["restrict_prefix"] = config.restrict_prefix
+    if config.exclude_patterns:
+        profile_data["exclude_patterns"] = config.exclude_patterns
+    if config.delay != 0.3:
+        profile_data["delay"] = config.delay
+    if config.max_pages:
+        profile_data["max_pages"] = config.max_pages
+    if config.no_frontmatter:
+        profile_data["no_frontmatter"] = config.no_frontmatter
+    if config.user_agent and config.user_agent != "docs2md/0.1.0 (Documentation Crawler)":
+        profile_data["user_agent"] = config.user_agent
+    if config.dedupe:
+        profile_data["dedupe"] = config.dedupe
+    if config.scroll_lines:
+        profile_data["scroll_lines"] = config.scroll_lines
+    if config.max_log_lines:
+        profile_data["max_log_lines"] = config.max_log_lines
+
+    # Add/update profile
+    existing_data["profiles"][profile_name] = profile_data
+
+    # Write to file
+    try:
+        import toml
+    except ImportError:
+        print("Warning: toml library not available, cannot save profile", file=sys.stderr)
+        return False
+
+    try:
+        with open(path, "w") as f:
+            toml.dump(existing_data, f)
+        return True
+    except Exception as e:
+        print(f"Error: Could not save profile: {e}", file=sys.stderr)
+        return False
+
+
+def save_custom_value(field: str, value: str, path: Optional[Path] = None) -> bool:
+    """
+    Save a custom value to the [saved] section in TOML file.
+
+    Adds the value to the appropriate list if not already present.
+
+    Args:
+        field: Field name (tags, restrict_prefixes, exclude_patterns, user_agents)
+        value: Value to add
+        path: Optional path to config file. If None, uses current directory.
+
+    Returns:
+        True if save succeeded, False otherwise.
+    """
+    if path is None:
+        path = Path.cwd() / "docs2md.toml"
+
+    # Map field names to saved section keys
+    field_map = {
+        "tags": "tags",
+        "restrict_prefix": "restrict_prefixes",
+        "exclude_patterns": "exclude_patterns",
+        "user_agent": "user_agents",
+    }
+
+    if field not in field_map:
+        return False
+
+    saved_key = field_map[field]
+
+    # Read existing config or start fresh
+    existing_data = {}
+    if path.is_file():
+        if tomllib is None:
+            print("Warning: tomllib not available, cannot save value", file=sys.stderr)
+            return False
+
+        try:
+            with open(path, "rb") as f:
+                existing_data = tomllib.load(f)
+        except Exception as e:
+            print(f"Warning: Could not read existing config: {e}", file=sys.stderr)
+            # Continue with empty data
+
+    # Ensure saved section exists
+    if "saved" not in existing_data:
+        existing_data["saved"] = {}
+
+    # Add value to list if not already present
+    if saved_key not in existing_data["saved"]:
+        existing_data["saved"][saved_key] = []
+
+    if value not in existing_data["saved"][saved_key]:
+        existing_data["saved"][saved_key].append(value)
+
+    # Write to file
+    try:
+        import toml
+    except ImportError:
+        print("Warning: toml library not available, cannot save value", file=sys.stderr)
+        return False
+
+    try:
+        with open(path, "w") as f:
+            toml.dump(existing_data, f)
+        return True
+    except Exception as e:
+        print(f"Error: Could not save custom value: {e}", file=sys.stderr)
+        return False

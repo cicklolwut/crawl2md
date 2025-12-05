@@ -64,6 +64,11 @@ class ConfigFormState:
     submitted: bool = False                        # User pressed submit
     cancelled: bool = False                        # User pressed cancel
     on_subfield: bool = False                      # True if cursor is on sub-field, False if on toggle
+    current_profile: Optional[str] = None          # Currently selected profile name
+    on_profile_selector: bool = False              # True if cursor is on profile selector
+    multiselect_mode: bool = False                 # True if in multi-select mode for list fields
+    multiselect_index: int = 0                     # Current selection in multi-select list
+    multiselect_selected: List[str] = field(default_factory=list)  # Selected values in multi-select
 
     def current_field(self) -> FormField:
         """Get the currently selected field."""
@@ -78,12 +83,21 @@ class ConfigFormState:
         self.values[self.current_field().name] = value
 
     def move_up(self) -> None:
-        """Move selection up, handling sub-fields."""
+        """Move selection up, handling sub-fields and profile selector."""
         current_field = CONFIG_FORM_FIELDS[self.field_index]
 
         # If on sub-field, move to parent toggle
         if self.on_subfield:
             self.on_subfield = False
+            return
+
+        # If on first field, move to profile selector
+        if self.field_index == 0 and not self.on_profile_selector:
+            self.on_profile_selector = True
+            return
+
+        # If on profile selector, can't move up
+        if self.on_profile_selector:
             return
 
         # Otherwise, move to previous field/sub-field
@@ -98,7 +112,14 @@ class ConfigFormState:
                 self.on_subfield = False
 
     def move_down(self) -> None:
-        """Move selection down, handling sub-fields."""
+        """Move selection down, handling sub-fields and profile selector."""
+        # If on profile selector, move to first field
+        if self.on_profile_selector:
+            self.on_profile_selector = False
+            self.field_index = 0
+            self.on_subfield = False
+            return
+
         current_field = CONFIG_FORM_FIELDS[self.field_index]
 
         # If on toggle of expanded field, move to sub-field
@@ -902,7 +923,7 @@ def draw_config_form(
 
     # Count expanded sub-fields for height calculation
     expanded_count = sum(1 for f in CONFIG_FORM_FIELDS if f.expandable and state.expanded.get(f.name, False))
-    form_height = len(CONFIG_FORM_FIELDS) + expanded_count + 6  # Fields + sub-fields + title + help + borders
+    form_height = len(CONFIG_FORM_FIELDS) + expanded_count + 7  # Fields + sub-fields + profile + title + help + borders
 
     # Center the form
     start_x = max(FORM_PADDING, (width - form_width) // 2)
@@ -928,8 +949,42 @@ def draw_config_form(
         except curses.error:
             pass
 
+        # Draw profile selector
+        from .config import load_profiles
+        profiles = load_profiles()
+        profile_names = ["default"] + list(profiles.keys()) + ["+"]
+
+        profile_y = start_y + 2
+        profile_label = f"{'Profile':>{LABEL_WIDTH}}: "
+
+        try:
+            # Draw profile label
+            profile_label_attr = curses.A_BOLD if state.on_profile_selector else curses.A_NORMAL
+            stdscr.addstr(profile_y, start_x, profile_label, profile_label_attr)
+
+            # Draw profile options
+            value_x = start_x + len(profile_label)
+            current_profile = state.current_profile or "default"
+
+            # Build profile selector display
+            profile_display = ""
+            for pname in profile_names:
+                if pname == current_profile:
+                    profile_display += f"[{pname}] "
+                else:
+                    profile_display += f"{pname} "
+
+            if state.on_profile_selector:
+                # Highlight when selected
+                padded_profile = profile_display.ljust(value_width)[:value_width]
+                stdscr.addstr(profile_y, value_x, padded_profile, curses.A_REVERSE)
+            else:
+                stdscr.addstr(profile_y, value_x, profile_display)
+        except curses.error:
+            pass
+
         # Draw each field
-        field_start_y = start_y + 3
+        field_start_y = start_y + 4
         y_pos = field_start_y
 
         for i, form_field in enumerate(CONFIG_FORM_FIELDS):
@@ -971,59 +1026,102 @@ def draw_config_form(
 
                 # Draw sub-field if expanded
                 if is_expanded:
-                    subfield_label = f"{'':>{LABEL_WIDTH-SUBFIELD_INDENT}}  ↳ "
-                    subfield_value_x = start_x + SUBFIELD_INDENT + len(subfield_label)
+                    # Check if this field supports multi-select (has saved values)
+                    from .config import load_saved_values
+                    saved_values = load_saved_values()
 
-                    # Format sub-field display
-                    if value:
-                        display_subvalue = value
+                    # Map field names to saved value lists
+                    field_saved_map = {
+                        "tags": saved_values.tags,
+                        "restrict_prefix": saved_values.restrict_prefixes,
+                        "exclude_patterns": saved_values.exclude_patterns,
+                        "user_agent": saved_values.user_agents,
+                    }
+
+                    has_saved = form_field.name in field_saved_map and len(field_saved_map[form_field.name]) > 0
+
+                    if has_saved and is_selected and state.on_subfield and state.multiselect_mode:
+                        # Draw multi-select UI
+                        saved_list = field_saved_map[form_field.name]
+                        options = saved_list + ["+ custom..."]
+
+                        for opt_idx, option in enumerate(options):
+                            opt_y = y_pos + opt_idx
+                            opt_x = start_x + SUBFIELD_INDENT + 2
+
+                            try:
+                                # Determine if this option is selected
+                                is_checked = option in state.multiselect_selected
+                                checkbox = "[x]" if is_checked else "[ ]"
+
+                                # Highlight current selection
+                                if opt_idx == state.multiselect_index:
+                                    display_text = f"{checkbox} {option}"
+                                    stdscr.addstr(opt_y, opt_x, display_text, curses.A_REVERSE)
+                                else:
+                                    stdscr.addstr(opt_y, opt_x, f"{checkbox} {option}")
+                            except curses.error:
+                                pass
+
+                        y_pos += len(options)
                     else:
-                        display_subvalue = form_field.placeholder
+                        # Draw regular text input sub-field
+                        subfield_label = f"{'':>{LABEL_WIDTH-SUBFIELD_INDENT}}  ↳ "
+                        subfield_value_x = start_x + SUBFIELD_INDENT + len(subfield_label)
 
-                    # Truncate if needed
-                    avail_width = value_width - SUBFIELD_INDENT
-                    if len(display_subvalue) > avail_width:
-                        display_subvalue = display_subvalue[:avail_width - 3] + "..."
-
-                    try:
-                        # Draw sub-field label
-                        dim_attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
-                        subfield_label_attr = curses.A_BOLD if is_selected and state.on_subfield else dim_attr
-                        stdscr.addstr(y_pos, start_x + SUBFIELD_INDENT, subfield_label, subfield_label_attr)
-
-                        # Draw sub-field value
-                        if is_selected and state.on_subfield:
-                            if state.edit_mode:
-                                # Edit mode: show value with cursor
-                                edit_value = value if value else ""
-                                cursor_pos = min(state.cursor_pos, len(edit_value))
-
-                                # Draw text before cursor
-                                if cursor_pos > 0:
-                                    stdscr.addstr(y_pos, subfield_value_x, edit_value[:cursor_pos])
-
-                                # Draw cursor position (highlighted)
-                                cursor_char = edit_value[cursor_pos] if cursor_pos < len(edit_value) else " "
-                                stdscr.addstr(y_pos, subfield_value_x + cursor_pos, cursor_char, curses.A_REVERSE)
-
-                                # Draw text after cursor
-                                if cursor_pos < len(edit_value) - 1:
-                                    stdscr.addstr(y_pos, subfield_value_x + cursor_pos + 1, edit_value[cursor_pos + 1:])
-                            else:
-                                # Selected but not editing: highlight the whole value area
-                                padded_subvalue = display_subvalue.ljust(avail_width)[:avail_width]
-                                stdscr.addstr(y_pos, subfield_value_x, padded_subvalue, curses.A_REVERSE)
+                        # Format sub-field display
+                        if value:
+                            display_subvalue = value
                         else:
-                            # Not selected
-                            if value:
-                                stdscr.addstr(y_pos, subfield_value_x, display_subvalue)
-                            else:
-                                # Show placeholder in muted grey
-                                stdscr.addstr(y_pos, subfield_value_x, display_subvalue, dim_attr)
-                    except curses.error:
-                        pass
+                            display_subvalue = form_field.placeholder
 
-                    y_pos += 1
+                        # Truncate if needed
+                        avail_width = value_width - SUBFIELD_INDENT
+                        if len(display_subvalue) > avail_width:
+                            display_subvalue = display_subvalue[:avail_width - 3] + "..."
+
+                        try:
+                            # Draw sub-field label
+                            dim_attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
+                            subfield_label_attr = curses.A_BOLD if is_selected and state.on_subfield else dim_attr
+                            stdscr.addstr(y_pos, start_x + SUBFIELD_INDENT, subfield_label, subfield_label_attr)
+
+                            # Draw sub-field value
+                            if is_selected and state.on_subfield:
+                                if state.edit_mode:
+                                    # Edit mode: show value with cursor
+                                    edit_value = value if value else ""
+                                    cursor_pos = min(state.cursor_pos, len(edit_value))
+
+                                    # Draw text before cursor
+                                    if cursor_pos > 0:
+                                        stdscr.addstr(y_pos, subfield_value_x, edit_value[:cursor_pos])
+
+                                    # Draw cursor position (highlighted)
+                                    cursor_char = edit_value[cursor_pos] if cursor_pos < len(edit_value) else " "
+                                    stdscr.addstr(y_pos, subfield_value_x + cursor_pos, cursor_char, curses.A_REVERSE)
+
+                                    # Draw text after cursor
+                                    if cursor_pos < len(edit_value) - 1:
+                                        stdscr.addstr(y_pos, subfield_value_x + cursor_pos + 1, edit_value[cursor_pos + 1:])
+                                else:
+                                    # Selected but not editing: highlight the whole value area
+                                    # Show hint if saved values available
+                                    if has_saved:
+                                        display_subvalue = "(Press Enter for multi-select)"
+                                    padded_subvalue = display_subvalue.ljust(avail_width)[:avail_width]
+                                    stdscr.addstr(y_pos, subfield_value_x, padded_subvalue, curses.A_REVERSE)
+                            else:
+                                # Not selected
+                                if value:
+                                    stdscr.addstr(y_pos, subfield_value_x, display_subvalue)
+                                else:
+                                    # Show placeholder in muted grey
+                                    stdscr.addstr(y_pos, subfield_value_x, display_subvalue, dim_attr)
+                        except curses.error:
+                            pass
+
+                        y_pos += 1
 
             # Handle non-expandable fields
             else:
@@ -1627,6 +1725,98 @@ def run_config_tui(config: Config) -> Optional[Config]:
         sys.stderr = original_stderr
 
 
+def _prompt_profile_name(stdscr: "curses.window") -> Optional[str]:
+    """
+    Prompt user for a profile name using a simple inline input.
+
+    Args:
+        stdscr: Curses window
+
+    Returns:
+        Profile name if entered, None if cancelled
+    """
+    try:
+        height, width = stdscr.getmaxyx()
+    except curses.error:
+        return None
+
+    # Create a centered prompt box
+    prompt_text = "Enter profile name: "
+    box_width = min(50, width - 4)
+    box_height = 3
+    box_y = (height - box_height) // 2
+    box_x = (width - box_width) // 2
+
+    # Draw prompt box
+    stdscr.clear()
+    try:
+        # Draw border
+        for i in range(box_height):
+            stdscr.addstr(box_y + i, box_x, " " * box_width)
+
+        # Draw prompt
+        stdscr.addstr(box_y + 1, box_x + 2, prompt_text)
+        stdscr.refresh()
+    except curses.error:
+        pass
+
+    # Get input
+    curses.echo()
+    curses.curs_set(1)
+
+    input_x = box_x + 2 + len(prompt_text)
+    input_width = box_width - 4 - len(prompt_text)
+
+    try:
+        stdscr.move(box_y + 1, input_x)
+        # Use getstr for simple string input
+        profile_name = stdscr.getstr(box_y + 1, input_x, input_width).decode('utf-8').strip()
+    except (curses.error, KeyboardInterrupt):
+        profile_name = None
+    finally:
+        curses.noecho()
+        curses.curs_set(0)
+
+    return profile_name if profile_name else None
+
+
+def _load_profile_into_state(state: ConfigFormState, profile: "Profile") -> None:
+    """
+    Load a profile's values into the form state.
+
+    Args:
+        state: Form state to update
+        profile: Profile to load from
+    """
+    from .config import Profile
+
+    # Update form values from profile (only non-None values)
+    if profile.start_url is not None:
+        state.values["start_url"] = profile.start_url
+    if profile.output is not None:
+        state.values["output"] = profile.output
+    if profile.tags is not None:
+        state.values["tags"] = ",".join(profile.tags)
+        state.expanded["tags"] = True
+    if profile.restrict_prefix is not None:
+        state.values["restrict_prefix"] = profile.restrict_prefix
+        state.expanded["restrict_prefix"] = True
+    if profile.exclude_patterns is not None:
+        state.values["exclude_patterns"] = ",".join(profile.exclude_patterns)
+        state.expanded["exclude_patterns"] = True
+    if profile.delay is not None:
+        state.values["delay"] = str(profile.delay)
+        state.expanded["delay"] = True
+    if profile.max_pages is not None:
+        state.values["max_pages"] = str(profile.max_pages)
+        state.expanded["max_pages"] = True
+    if profile.user_agent is not None:
+        state.values["user_agent"] = profile.user_agent
+        state.expanded["user_agent"] = True
+    if profile.dedupe is not None:
+        state.values["dedupe"] = "yes" if profile.dedupe else "no"
+
+
 def _validate_form_state(state: ConfigFormState) -> Optional[str]:
     """
     Validate form state before submission.
@@ -1719,7 +1909,118 @@ def _config_form_loop(stdscr: "curses.window", config: Config) -> Optional[Confi
             # Ctrl+C - exit gracefully
             return None
 
+        # Handle profile selector navigation
+        if state.on_profile_selector:
+            from .config import load_profiles, Profile
+            profiles = load_profiles()
+            profile_names = ["default"] + list(profiles.keys()) + ["+"]
+
+            if key == ord('q') or key == ord('Q'):
+                state.cancelled = True
+            elif key == curses.KEY_F10 or key == 274:
+                if _validate_form_state(state) is None:
+                    state.submitted = True
+            elif key == curses.KEY_UP or key == ord('k'):
+                state.move_up()
+            elif key == curses.KEY_DOWN or key == ord('j'):
+                state.move_down()
+            elif key == ord('\t'):
+                state.move_down()
+            elif key == 353:
+                state.move_up()
+            elif key == curses.KEY_LEFT or key == ord('h'):
+                # Cycle to previous profile
+                current_profile = state.current_profile or "default"
+                try:
+                    idx = profile_names.index(current_profile)
+                    idx = (idx - 1) % len(profile_names)
+                    state.current_profile = profile_names[idx]
+                    # Load profile if not "+" or "default"
+                    if state.current_profile not in ["+", "default"]:
+                        _load_profile_into_state(state, profiles[state.current_profile])
+                except ValueError:
+                    pass
+            elif key == curses.KEY_RIGHT or key == ord('l'):
+                # Cycle to next profile
+                current_profile = state.current_profile or "default"
+                try:
+                    idx = profile_names.index(current_profile)
+                    idx = (idx + 1) % len(profile_names)
+                    state.current_profile = profile_names[idx]
+                    # Load profile if not "+" or "default"
+                    if state.current_profile not in ["+", "default"]:
+                        _load_profile_into_state(state, profiles[state.current_profile])
+                except ValueError:
+                    pass
+            elif key == ord('\n') or key == curses.KEY_ENTER or key == 10:
+                # Handle "+" for saving new profile
+                if state.current_profile == "+":
+                    # Prompt for profile name
+                    profile_name = _prompt_profile_name(stdscr)
+                    if profile_name:
+                        # Build config from current state
+                        temp_config = _build_config_from_state(config, state)
+                        # Save profile
+                        from .config import save_profile
+                        if save_profile(profile_name, temp_config):
+                            # Switch to newly saved profile
+                            state.current_profile = profile_name
+                        # If save failed, stay on "+"
+            elif key == 27:
+                state.cancelled = True
+            continue
+
         current_field = state.current_field()
+
+        # Handle multi-select mode input
+        if state.multiselect_mode:
+            from .config import load_saved_values
+            saved_values = load_saved_values()
+
+            field_saved_map = {
+                "tags": saved_values.tags,
+                "restrict_prefix": saved_values.restrict_prefixes,
+                "exclude_patterns": saved_values.exclude_patterns,
+                "user_agent": saved_values.user_agents,
+            }
+
+            saved_list = field_saved_map.get(current_field.name, [])
+            options = saved_list + ["+ custom..."]
+
+            if key == curses.KEY_UP or key == ord('k'):
+                state.multiselect_index = max(0, state.multiselect_index - 1)
+            elif key == curses.KEY_DOWN or key == ord('j'):
+                state.multiselect_index = min(len(options) - 1, state.multiselect_index + 1)
+            elif key == ord(' '):
+                # Toggle selection
+                current_option = options[state.multiselect_index]
+                if current_option == "+ custom...":
+                    # Enter edit mode to add custom value
+                    state.multiselect_mode = False
+                    state.edit_mode = True
+                    pre_edit_value = ""
+                    state.cursor_pos = 0
+                elif current_option in state.multiselect_selected:
+                    state.multiselect_selected.remove(current_option)
+                else:
+                    state.multiselect_selected.append(current_option)
+            elif key == ord('\n') or key == curses.KEY_ENTER or key == 10:
+                # Exit multi-select and apply selections
+                if current_field.name in ["tags", "exclude_patterns"]:
+                    # Join as comma-separated list
+                    state.values[current_field.name] = ",".join(state.multiselect_selected)
+                elif current_field.name in ["restrict_prefix", "user_agent"]:
+                    # Single value fields - use first selected or empty
+                    state.values[current_field.name] = state.multiselect_selected[0] if state.multiselect_selected else ""
+                state.multiselect_mode = False
+                state.multiselect_selected = []
+                state.multiselect_index = 0
+            elif key == 27:  # Escape
+                # Cancel multi-select
+                state.multiselect_mode = False
+                state.multiselect_selected = []
+                state.multiselect_index = 0
+            continue
 
         if state.edit_mode:
             # Handle edit mode input
@@ -1749,10 +2050,37 @@ def _config_form_loop(stdscr: "curses.window", config: Config) -> Optional[Confi
                 # Enter: handle based on field type and position
                 if current_field.expandable:
                     if state.on_subfield:
-                        # On sub-field: enter edit mode
-                        state.edit_mode = True
-                        pre_edit_value = state.current_value()
-                        state.cursor_pos = len(pre_edit_value)
+                        # Check if field has saved values for multi-select
+                        from .config import load_saved_values
+                        saved_values = load_saved_values()
+
+                        field_saved_map = {
+                            "tags": saved_values.tags,
+                            "restrict_prefix": saved_values.restrict_prefixes,
+                            "exclude_patterns": saved_values.exclude_patterns,
+                            "user_agent": saved_values.user_agents,
+                        }
+
+                        has_saved = current_field.name in field_saved_map and len(field_saved_map[current_field.name]) > 0
+
+                        if has_saved:
+                            # Enter multi-select mode
+                            state.multiselect_mode = True
+                            state.multiselect_index = 0
+                            # Pre-populate selections from current value
+                            current_val = state.current_value()
+                            if current_val:
+                                if current_field.name in ["tags", "exclude_patterns"]:
+                                    state.multiselect_selected = [v.strip() for v in current_val.split(",") if v.strip()]
+                                else:
+                                    state.multiselect_selected = [current_val] if current_val else []
+                            else:
+                                state.multiselect_selected = []
+                        else:
+                            # On sub-field: enter edit mode
+                            state.edit_mode = True
+                            pre_edit_value = state.current_value()
+                            state.cursor_pos = len(pre_edit_value)
                     else:
                         # On toggle: toggle expanded state
                         is_expanded = state.expanded.get(current_field.name, False)
@@ -1809,6 +2137,24 @@ def _handle_edit_mode_input(state: ConfigFormState, key: int) -> None:
     elif key == ord('\n') or key == curses.KEY_ENTER or key == 10:
         # Confirm edit
         state.edit_mode = False
+
+        # Save custom value if it's a list field with saved values support
+        current_field = state.current_field()
+        if current_field.name in ["tags", "restrict_prefix", "exclude_patterns", "user_agent"]:
+            # Check if this is a new value worth saving
+            new_value = state.current_value().strip()
+            if new_value:
+                # For multi-value fields, save each value separately
+                if current_field.name in ["tags", "exclude_patterns"]:
+                    values = [v.strip() for v in new_value.split(",") if v.strip()]
+                    from .config import save_custom_value
+                    for val in values:
+                        # save_custom_value will check if value already exists
+                        save_custom_value(current_field.name, val)
+                else:
+                    # For single-value fields
+                    from .config import save_custom_value
+                    save_custom_value(current_field.name, new_value)
     elif key == curses.KEY_LEFT:
         # Move cursor left
         if state.cursor_pos > 0:
