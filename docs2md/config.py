@@ -12,8 +12,10 @@ Precedence (highest to lowest): CLI > Environment > Config file > Defaults
 import os
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -88,6 +90,48 @@ class SavedValues:
     restrict_prefixes: List[str] = field(default_factory=list)
     exclude_patterns: List[str] = field(default_factory=list)
     user_agents: List[str] = field(default_factory=list)
+
+
+def extract_domain(url: Optional[str]) -> str:
+    """Extract domain from URL, or return empty string.
+
+    Args:
+        url: URL to extract domain from
+
+    Returns:
+        Domain name (netloc) or empty string if URL is None or invalid.
+    """
+    if not url:
+        return ""
+    parsed = urlparse(url)
+    return parsed.netloc or ""
+
+
+def expand_variables(value: str, context: Dict[str, str]) -> str:
+    """Expand {variable} placeholders in config values.
+
+    Replaces {variable} placeholders with values from the context dictionary.
+    If a variable is not in the context, it is left unchanged.
+
+    Args:
+        value: String potentially containing {variable} placeholders
+        context: Dictionary of variable names to values
+
+    Returns:
+        String with variables expanded.
+
+    Examples:
+        >>> expand_variables("output/{domain}/{date}", {"domain": "example.com", "date": "2025-12-05"})
+        'output/example.com/2025-12-05'
+
+        >>> expand_variables("output/{unknown}", {})
+        'output/{unknown}'
+    """
+    result = value
+    for var_name, var_value in context.items():
+        placeholder = f"{{{var_name}}}"
+        result = result.replace(placeholder, var_value)
+    return result
 
 
 def find_config_file() -> Optional[Path]:
@@ -403,12 +447,17 @@ def resolve_config(cli_args: Dict[str, Any], profile_name: Optional[str] = None)
     Precedence (highest to lowest):
     CLI > Environment > Profile > Config file > Defaults
 
+    After merging, expands variables in string fields like:
+    - {domain} - extracted from start_url
+    - {date} - current date as YYYY-MM-DD
+    - {profile} - current profile name (or "default")
+
     Args:
         cli_args: Dictionary of CLI argument values (may contain None for unset options)
         profile_name: Optional profile name to load and apply
 
     Returns:
-        Final merged Config object.
+        Final merged Config object with variables expanded.
     """
     file_config = load_config_file()
     env_config = load_env_config()
@@ -436,7 +485,26 @@ def resolve_config(cli_args: Dict[str, Any], profile_name: Optional[str] = None)
     if "exclude_patterns" in cli_config and cli_config["exclude_patterns"] == []:
         del cli_config["exclude_patterns"]
 
-    return merge_configs(file_config, env_config, cli_config)
+    config = merge_configs(file_config, env_config, cli_config)
+
+    # Build context for variable expansion
+    context = {
+        "domain": extract_domain(config.start_url),
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "profile": profile_name or "default",
+    }
+
+    # Expand variables in string fields
+    if config.output:
+        config.output = expand_variables(config.output, context)
+
+    if config.restrict_prefix:
+        config.restrict_prefix = expand_variables(config.restrict_prefix, context)
+
+    if config.user_agent:
+        config.user_agent = expand_variables(config.user_agent, context)
+
+    return config
 
 
 def save_profile(profile_name: str, config: Config, path: Optional[Path] = None) -> bool:

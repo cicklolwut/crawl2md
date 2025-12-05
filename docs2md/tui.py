@@ -962,17 +962,26 @@ def draw_config_form(
             profile_label_attr = curses.A_BOLD if state.on_profile_selector else curses.A_NORMAL
             stdscr.addstr(profile_y, start_x, profile_label, profile_label_attr)
 
-            # Draw profile options
+            # Draw profile options in compact dropdown style
             value_x = start_x + len(profile_label)
             current_profile = state.current_profile or "default"
 
-            # Build profile selector display
-            profile_display = ""
-            for pname in profile_names:
-                if pname == current_profile:
-                    profile_display += f"[{pname}] "
-                else:
-                    profile_display += f"{pname} "
+            # Get current position in list
+            try:
+                current_idx = profile_names.index(current_profile)
+            except ValueError:
+                current_idx = 0
+
+            # Build compact dropdown display
+            # Show: < profile_name >  (X/Y)
+            left_arrow = "◀" if current_idx > 0 else " "
+            right_arrow = "▶" if current_idx < len(profile_names) - 1 else " "
+
+            # Special handling for "+" indicator
+            if current_profile == "+":
+                profile_display = f"{left_arrow} [+ new profile] {right_arrow}  ({current_idx + 1}/{len(profile_names)})"
+            else:
+                profile_display = f"{left_arrow} {current_profile} {right_arrow}  ({current_idx + 1}/{len(profile_names)})"
 
             if state.on_profile_selector:
                 # Highlight when selected
@@ -988,7 +997,7 @@ def draw_config_form(
         y_pos = field_start_y
 
         for i, form_field in enumerate(CONFIG_FORM_FIELDS):
-            is_selected = (i == state.field_index)
+            is_selected = (i == state.field_index) and not state.on_profile_selector
             is_expanded = state.expanded.get(form_field.name, False)
 
             # Get field value
@@ -1780,6 +1789,36 @@ def _prompt_profile_name(stdscr: "curses.window") -> Optional[str]:
     return profile_name if profile_name else None
 
 
+def _reset_state_to_config(state: ConfigFormState, config: Config) -> None:
+    """
+    Reset form state to match the given config (used for "default" profile).
+
+    Args:
+        state: Form state to update
+        config: Configuration to load from
+    """
+    # Reset all values from config
+    state.values["start_url"] = config.start_url or ""
+    state.values["output"] = config.output or "docs-md"
+    state.values["tags"] = ",".join(config.tags) if config.tags else ""
+    state.values["restrict_prefix"] = config.restrict_prefix or ""
+    state.values["exclude_patterns"] = ",".join(config.exclude_patterns) if config.exclude_patterns else ""
+    state.values["delay"] = str(config.delay)
+    state.values["max_pages"] = str(config.max_pages) if config.max_pages else ""
+    state.values["user_agent"] = config.user_agent or ""
+    state.values["dedupe"] = "yes" if config.dedupe else "no"
+
+    # Reset expanded state based on whether values differ from defaults
+    for form_field in CONFIG_FORM_FIELDS:
+        if form_field.expandable:
+            val = state.values.get(form_field.name, "")
+            # Expand if value is non-empty and different from default
+            if val and val != form_field.default_value:
+                state.expanded[form_field.name] = True
+            else:
+                state.expanded[form_field.name] = False
+
+
 def _load_profile_into_state(state: ConfigFormState, profile: "Profile") -> None:
     """
     Load a profile's values into the form state.
@@ -1790,31 +1829,64 @@ def _load_profile_into_state(state: ConfigFormState, profile: "Profile") -> None
     """
     from .config import Profile
 
-    # Update form values from profile (only non-None values)
+    # Update form values from profile
+    # If a profile value is None, reset to default/empty
     if profile.start_url is not None:
         state.values["start_url"] = profile.start_url
+    else:
+        state.values["start_url"] = ""
+
     if profile.output is not None:
         state.values["output"] = profile.output
+    else:
+        state.values["output"] = "docs-md"
+
     if profile.tags is not None:
         state.values["tags"] = ",".join(profile.tags)
         state.expanded["tags"] = True
+    else:
+        state.values["tags"] = ""
+        state.expanded["tags"] = False
+
     if profile.restrict_prefix is not None:
         state.values["restrict_prefix"] = profile.restrict_prefix
         state.expanded["restrict_prefix"] = True
+    else:
+        state.values["restrict_prefix"] = ""
+        state.expanded["restrict_prefix"] = False
+
     if profile.exclude_patterns is not None:
         state.values["exclude_patterns"] = ",".join(profile.exclude_patterns)
         state.expanded["exclude_patterns"] = True
+    else:
+        state.values["exclude_patterns"] = ""
+        state.expanded["exclude_patterns"] = False
+
     if profile.delay is not None:
         state.values["delay"] = str(profile.delay)
         state.expanded["delay"] = True
+    else:
+        state.values["delay"] = "0.3"
+        state.expanded["delay"] = False
+
     if profile.max_pages is not None:
         state.values["max_pages"] = str(profile.max_pages)
         state.expanded["max_pages"] = True
+    else:
+        state.values["max_pages"] = ""
+        state.expanded["max_pages"] = False
+
     if profile.user_agent is not None:
         state.values["user_agent"] = profile.user_agent
         state.expanded["user_agent"] = True
+    else:
+        state.values["user_agent"] = ""
+        state.expanded["user_agent"] = False
+
     if profile.dedupe is not None:
         state.values["dedupe"] = "yes" if profile.dedupe else "no"
+    else:
+        state.values["dedupe"] = "no"
 
 
 def _validate_form_state(state: ConfigFormState) -> Optional[str]:
@@ -1935,8 +2007,10 @@ def _config_form_loop(stdscr: "curses.window", config: Config) -> Optional[Confi
                     idx = profile_names.index(current_profile)
                     idx = (idx - 1) % len(profile_names)
                     state.current_profile = profile_names[idx]
-                    # Load profile if not "+" or "default"
-                    if state.current_profile not in ["+", "default"]:
+                    # Load profile values into form
+                    if state.current_profile == "default":
+                        _reset_state_to_config(state, config)
+                    elif state.current_profile != "+":
                         _load_profile_into_state(state, profiles[state.current_profile])
                 except ValueError:
                     pass
@@ -1947,8 +2021,10 @@ def _config_form_loop(stdscr: "curses.window", config: Config) -> Optional[Confi
                     idx = profile_names.index(current_profile)
                     idx = (idx + 1) % len(profile_names)
                     state.current_profile = profile_names[idx]
-                    # Load profile if not "+" or "default"
-                    if state.current_profile not in ["+", "default"]:
+                    # Load profile values into form
+                    if state.current_profile == "default":
+                        _reset_state_to_config(state, config)
+                    elif state.current_profile != "+":
                         _load_profile_into_state(state, profiles[state.current_profile])
                 except ValueError:
                     pass
@@ -2259,10 +2335,36 @@ def _build_config_from_state(base_config: Config, state: ConfigFormState) -> Con
     dedupe_val = values.get("dedupe", "no").lower()
     dedupe = dedupe_val in ("yes", "true", "1")
 
+    # Get start_url for variable expansion
+    start_url = values.get("start_url", "").strip() or None
+
+    # Build context for variable expansion
+    from .config import extract_domain, expand_variables
+    from datetime import datetime
+
+    context = {
+        "domain": extract_domain(start_url),
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "profile": state.current_profile or "default",
+    }
+
+    # Get output path and expand variables, then expand user home directory
+    output_raw = values.get("output", "").strip() or "docs-md"
+    output_expanded = expand_variables(output_raw, context)
+    output = os.path.expanduser(output_expanded)
+
+    # Expand variables in restrict_prefix if present
+    if restrict_prefix:
+        restrict_prefix = expand_variables(restrict_prefix, context)
+
+    # Expand variables in user_agent if present
+    if user_agent:
+        user_agent = expand_variables(user_agent, context)
+
     return Config(
-        start_url=values.get("start_url", "").strip() or None,
+        start_url=start_url,
         base_url=base_config.base_url,  # Keep base_url from original
-        output=os.path.expanduser(values.get("output", "").strip()) or "docs-md",
+        output=output,
         tags=tags,
         restrict_prefix=restrict_prefix,
         exclude_patterns=exclude_patterns,
@@ -2533,6 +2635,19 @@ def _tui_loop(
                 max_scroll_offset_errors = max(0, total_errors - visible_errors_height)
                 scroll_offset_errors = max(0, min(scroll_offset_errors, max_scroll_offset_errors))
 
+            # Calculate max scroll for queue (BEFORE rendering to fix scroll bug)
+            total_queue = len(stats.queue_history)
+            if rects is not None:
+                queue_rect = rects["queue"]
+                queue_height = rect_height(queue_rect)
+                visible_queue_height = max(1, queue_height - 2)
+                max_scroll_offset_queue = max(0, total_queue - visible_queue_height)
+                # Only clamp if not auto-centering
+                if not auto_center_queue:
+                    scroll_offset_queue = max(0, min(scroll_offset_queue, max_scroll_offset_queue))
+            else:
+                max_scroll_offset_queue = 0  # Fallback
+
             # Queue window - scrollable with auto-center on processing item
             queue_win = windows["queue"]
             queue_size = stats.queue_size
@@ -2542,16 +2657,6 @@ def _tui_loop(
             )
             # Update previous processing index for next frame
             prev_processing_idx = processing_idx
-
-            # Calculate max scroll for queue
-            if rects is not None:
-                queue_rect = rects["queue"]
-                queue_height = rect_height(queue_rect)
-                visible_queue_height = max(1, queue_height - 2)
-                max_scroll_offset_queue = max(0, total_queue - visible_queue_height)
-                # Only clamp if not auto-centering
-                if not auto_center_queue:
-                    scroll_offset_queue = max(0, min(scroll_offset_queue, max_scroll_offset_queue))
 
             # Log window - scrollable
             log_win = windows["log"]
