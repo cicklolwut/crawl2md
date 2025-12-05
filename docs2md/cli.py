@@ -218,6 +218,10 @@ def main(args: Optional[List[str]] = None) -> int:
                 return 1
             config = new_config
 
+            # Small delay to allow terminal to reset after config TUI exits
+            import time
+            time.sleep(0.05)
+
     try:
         crawler = DocsCrawler(config)
 
