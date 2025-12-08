@@ -25,6 +25,8 @@ else:
     except ImportError:
         tomllib = None  # type: ignore
 
+from .theme import Theme, DEFAULT_THEME
+
 
 @dataclass
 class Config:
@@ -661,3 +663,151 @@ def save_custom_value(field: str, value: str, path: Optional[Path] = None) -> bo
     except Exception as e:
         print(f"Error: Could not save custom value: {e}", file=sys.stderr)
         return False
+
+
+def load_themes(path: Optional[Path] = None) -> Dict[str, Theme]:
+    """
+    Load all named themes from [themes.*] sections.
+
+    Themes are stored in [themes.*] sections, e.g.:
+        [themes.dark]
+        primary = "cyan"
+        dim = "bright_black"
+
+        [themes.light]
+        primary = "blue"
+        dim = "white"
+
+    Args:
+        path: Explicit path to config file. If None, searches standard locations.
+
+    Returns:
+        Dictionary mapping theme names to Theme objects.
+        Empty dict if no themes found or tomllib not available.
+    """
+    if tomllib is None:
+        return {}
+
+    if path is None:
+        path = find_config_file()
+
+    if path is None or not path.is_file():
+        return {}
+
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        print(f"Warning: TOML syntax error in {path}: {e}", file=sys.stderr)
+        return {}
+    except Exception:
+        return {}
+
+    themes = {}
+    themes_section = data.get("themes", {})
+
+    for name, theme_data in themes_section.items():
+        if not isinstance(theme_data, dict):
+            continue
+
+        # Build theme from data, using DEFAULT_THEME values as fallback
+        theme = Theme(
+            name=name,
+            primary=theme_data.get("primary", DEFAULT_THEME.primary),
+            accent=theme_data.get("accent", DEFAULT_THEME.accent),
+            dim=theme_data.get("dim", DEFAULT_THEME.dim),
+            success=theme_data.get("success", DEFAULT_THEME.success),
+            warning=theme_data.get("warning", DEFAULT_THEME.warning),
+            error=theme_data.get("error", DEFAULT_THEME.error),
+            text=theme_data.get("text", DEFAULT_THEME.text),
+            extended_colors=theme_data.get("extended_colors", DEFAULT_THEME.extended_colors),
+        )
+
+        themes[name] = theme
+
+    return themes
+
+
+def load_theme(path: Optional[Path] = None) -> Theme:
+    """
+    Load theme from TOML config with support for named themes.
+
+    Fallback chain:
+    1. If [theme].active is set, load named theme from [themes.X]
+    2. If no active or theme not found, use [theme] direct color values
+    3. If no [theme] section, use DEFAULT_THEME
+
+    Example TOML:
+        [themes.dark]
+        primary = "cyan"
+        dim = "bright_black"
+
+        [themes.light]
+        primary = "blue"
+        dim = "white"
+
+        [theme]
+        active = "dark"
+
+    Or direct values without named themes:
+        [theme]
+        primary = "blue"
+        accent = "magenta"
+        extended_colors = true
+
+    Args:
+        path: Explicit path to config file. If None, searches standard locations.
+
+    Returns:
+        Theme object with values from config file, or DEFAULT_THEME if
+        section missing or tomllib not available.
+    """
+    if tomllib is None:
+        return DEFAULT_THEME
+
+    if path is None:
+        path = find_config_file()
+
+    if path is None or not path.is_file():
+        return DEFAULT_THEME
+
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        print(f"Warning: TOML syntax error in {path}: {e}", file=sys.stderr)
+        return DEFAULT_THEME
+    except Exception:
+        return DEFAULT_THEME
+
+    theme_section = data.get("theme", {})
+
+    # If no theme section, return default
+    if not theme_section:
+        return DEFAULT_THEME
+
+    # Check for active theme reference
+    active_theme = theme_section.get("active")
+    if active_theme:
+        # Load named themes and try to find the active one
+        themes = load_themes(path)
+        if active_theme in themes:
+            return themes[active_theme]
+        else:
+            print(f"Warning: Active theme '{active_theme}' not found in [themes.*] sections, using defaults", file=sys.stderr)
+            return DEFAULT_THEME
+
+    # No active theme, use direct color values from [theme] section
+    theme = Theme(
+        name=theme_section.get("name", DEFAULT_THEME.name),
+        primary=theme_section.get("primary", DEFAULT_THEME.primary),
+        accent=theme_section.get("accent", DEFAULT_THEME.accent),
+        dim=theme_section.get("dim", DEFAULT_THEME.dim),
+        success=theme_section.get("success", DEFAULT_THEME.success),
+        warning=theme_section.get("warning", DEFAULT_THEME.warning),
+        error=theme_section.get("error", DEFAULT_THEME.error),
+        text=theme_section.get("text", DEFAULT_THEME.text),
+        extended_colors=theme_section.get("extended_colors", DEFAULT_THEME.extended_colors),
+    )
+
+    return theme

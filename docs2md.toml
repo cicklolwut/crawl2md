@@ -1,0 +1,15 @@
+[saved]
+tags = ["api", "guide", "internal"]
+user_agents = ["docs2md/0.1.0", "Mozilla/5.0 (compatible)"]
+exclude_patterns = ["*.php", "/admin/*"]
+restrict_prefixes = ["/docs", "/api"]
+
+[profiles.work-docs]
+tags = ["internal"]
+delay = 0.5
+dedupe = true
+
+[profiles.obsidian-1]
+output = "~/scraper-outputs/{domain}/{date}"
+dedupe = true
+

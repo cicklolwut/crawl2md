@@ -15,8 +15,52 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from .config import Config
+from .config import Config, load_theme
 from .crawler import CrawlStats, LogEntry, LogType, QueueEntry, QueueStatus
+from .theme import Theme, COLOR_MAP, DEFAULT_THEME, parse_color
+
+
+# ============================================================================
+# Theme Management
+# ============================================================================
+
+# Module-level variable to store the active theme (for mid-crawl access in Phase 3)
+_active_theme: Theme = DEFAULT_THEME
+
+
+def init_theme_colors(theme: Theme) -> None:
+    """
+    Initialize curses color pairs from theme configuration.
+
+    Maps semantic color roles to curses color pairs:
+    - Pair 1: success (green by default - help text)
+    - Pair 2: warning (yellow by default)
+    - Pair 3: error (red by default)
+    - Pair 4: primary (cyan by default - labels, borders)
+    - Pair 5: dim (bright_black by default - muted text)
+    - Pair 6: accent (white by default - highlights)
+
+    Args:
+        theme: Theme object with color configuration
+    """
+    global _active_theme
+    _active_theme = theme
+
+    # Parse theme colors to curses indices
+    success_color = parse_color(theme.success)
+    warning_color = parse_color(theme.warning)
+    error_color = parse_color(theme.error)
+    primary_color = parse_color(theme.primary)
+    dim_color = parse_color(theme.dim)
+    accent_color = parse_color(theme.accent)
+
+    # Initialize color pairs (all use terminal default background)
+    curses.init_pair(1, success_color, -1)  # success/help
+    curses.init_pair(2, warning_color, -1)  # warnings
+    curses.init_pair(3, error_color, -1)    # errors
+    curses.init_pair(4, primary_color, -1)  # labels/borders
+    curses.init_pair(5, dim_color, -1)      # muted text
+    curses.init_pair(6, accent_color, -1)   # highlights
 
 
 # ============================================================================
@@ -1723,11 +1767,19 @@ def run_config_tui(config: Config) -> Optional[Config]:
     """
     import os
 
+    # Load theme before entering TUI (so warnings can be displayed)
+    theme = load_theme()
+    if theme.extended_colors:
+        print(
+            "Note: 256-color mode enabled. Colors may not match your terminal theme.",
+            file=sys.stderr
+        )
+
     # Redirect stderr during TUI
     original_stderr = sys.stderr
     try:
         sys.stderr = open(os.devnull, 'w')
-        result = curses.wrapper(lambda stdscr: _config_form_loop(stdscr, config))
+        result = curses.wrapper(lambda stdscr: _config_form_loop(stdscr, config, theme))
         return result
     finally:
         sys.stderr.close()
@@ -1911,13 +1963,14 @@ def _validate_form_state(state: ConfigFormState) -> Optional[str]:
     return None
 
 
-def _config_form_loop(stdscr: "curses.window", config: Config) -> Optional[Config]:
+def _config_form_loop(stdscr: "curses.window", config: Config, theme: Theme) -> Optional[Config]:
     """
     Main config form loop.
 
     Args:
         stdscr: Curses screen
         config: Initial configuration
+        theme: Theme configuration for colors
 
     Returns:
         Configured Config object if submitted, None if cancelled
@@ -1930,18 +1983,8 @@ def _config_form_loop(stdscr: "curses.window", config: Config) -> Optional[Confi
     if curses.has_colors():
         curses.start_color()
         curses.use_default_colors()  # Enable -1 for terminal default
-        curses.init_pair(1, curses.COLOR_GREEN, -1)
-        curses.init_pair(2, curses.COLOR_YELLOW, -1)
-        curses.init_pair(3, curses.COLOR_RED, -1)
-        curses.init_pair(4, curses.COLOR_CYAN, -1)
-        # Dim/grey fallback - A_DIM often not in sgr capability
-        term_colors = curses.tigetnum('colors')
-        if term_colors >= 256:
-            curses.init_pair(5, 102, -1)  # muted grey from 256 palette
-        elif term_colors >= 16:
-            curses.init_pair(5, 8, -1)    # bright black
-        else:
-            curses.init_pair(5, curses.COLOR_WHITE, -1)  # fallback
+        # Initialize theme colors (theme loaded in run_config_tui)
+        init_theme_colors(theme)
 
     # Initialize form state from config
     state = ConfigFormState.from_config(config)
