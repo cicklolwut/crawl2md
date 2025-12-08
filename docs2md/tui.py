@@ -1768,12 +1768,21 @@ def run_config_tui(config: Config) -> Optional[Config]:
     import os
 
     # Load theme before entering TUI (so warnings can be displayed)
-    theme = load_theme()
+    theme, theme_warning = load_theme()
     if theme.extended_colors:
         print(
             "Note: 256-color mode enabled. Colors may not match your terminal theme.",
             file=sys.stderr
         )
+
+    # Show theme warning before TUI if present
+    if theme_warning:
+        print(f"\n⚠️  Theme Warning: {theme_warning}", file=sys.stderr)
+        print("Using default theme. Press Enter to continue or Ctrl+C to fix config...", file=sys.stderr)
+        try:
+            input()
+        except (KeyboardInterrupt, EOFError):
+            return None
 
     # Redirect stderr during TUI
     original_stderr = sys.stderr
@@ -2440,11 +2449,28 @@ def run_tui(config: Config, stats: CrawlStats, crawler_thread: threading.Thread)
 
     original_delay = config.delay
 
+    # Load theme before entering TUI (so warnings can be displayed)
+    theme, theme_warning = load_theme()
+    if theme.extended_colors:
+        print(
+            "Note: 256-color mode enabled. Colors may not match your terminal theme.",
+            file=sys.stderr
+        )
+
+    # Show theme warning before TUI if present
+    if theme_warning:
+        print(f"\n⚠️  Theme Warning: {theme_warning}", file=sys.stderr)
+        print("Using default theme. Press Enter to continue or Ctrl+C to exit...", file=sys.stderr)
+        try:
+            input()
+        except (KeyboardInterrupt, EOFError):
+            sys.exit(0)
+
     # Redirect stderr to /dev/null to prevent crawler print statements from corrupting TUI
     original_stderr = sys.stderr
     try:
         sys.stderr = open(os.devnull, 'w')
-        curses.wrapper(lambda stdscr: _tui_loop(stdscr, config, stats, crawler_thread))
+        curses.wrapper(lambda stdscr: _tui_loop(stdscr, config, stats, crawler_thread, theme))
     finally:
         # Restore stderr
         sys.stderr.close()
@@ -2460,6 +2486,7 @@ def _tui_loop(
     config: Config,
     stats: CrawlStats,
     crawler_thread: threading.Thread,
+    theme: Theme,
 ) -> None:
     """
     Main TUI loop (runs in main thread).
@@ -2469,6 +2496,7 @@ def _tui_loop(
         config: Configuration object
         stats: Shared stats object
         crawler_thread: Background thread running crawler
+        theme: Theme configuration for colors
     """
     stdscr.nodelay(True)  # Non-blocking input
     curses.curs_set(0)  # Hide cursor
@@ -2491,18 +2519,8 @@ def _tui_loop(
     if curses.has_colors():
         curses.start_color()
         curses.use_default_colors()  # Enable -1 for terminal default
-        curses.init_pair(1, curses.COLOR_GREEN, -1)
-        curses.init_pair(2, curses.COLOR_YELLOW, -1)
-        curses.init_pair(3, curses.COLOR_RED, -1)
-        curses.init_pair(4, curses.COLOR_CYAN, -1)
-        # Dim/grey fallback - A_DIM often not in sgr capability
-        term_colors = curses.tigetnum('colors')
-        if term_colors >= 256:
-            curses.init_pair(5, 102, -1)  # muted grey from 256 palette
-        elif term_colors >= 16:
-            curses.init_pair(5, 8, -1)    # bright black
-        else:
-            curses.init_pair(5, curses.COLOR_WHITE, -1)  # fallback
+        # Initialize theme colors (theme passed from run_tui)
+        init_theme_colors(theme)
 
     # Scroll state for each window
     scroll_offset_log = 0

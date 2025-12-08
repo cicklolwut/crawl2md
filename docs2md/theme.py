@@ -139,3 +139,75 @@ DEFAULT_THEME = Theme(
     text="default",        # Normal text
     extended_colors=False, # Use 16-color palette
 )
+
+# Preset themes for common use cases
+
+FORGE_DARK = Theme(
+    name="forge-dark",
+    primary="bright_blue",     # Light blue for headers, improved contrast
+    accent="white",            # Highlights
+    dim="bright_black",        # Blue-grey for stronger separation
+    success="green",           # Bright green (use bold in rendering)
+    warning="bright_yellow",   # Gold for warnings, queue processing
+    error="bright_red",        # Brightened red
+    text="default",            # Normal text
+    extended_colors=False,
+)
+
+SOLARIZED_TUI = Theme(
+    name="solarized-tui",
+    primary="cyan",            # Calm cyan for headers
+    accent="bright_blue",      # Blue accents
+    dim="bright_black",        # Base00 (deep neutral)
+    success="green",           # Aurora green
+    warning="bright_red",      # Orange-like (using bright_red/9 for orange)
+    error="red",               # Standard red
+    text="default",            # Base0 grey-blue
+    extended_colors=False,
+)
+
+MONOKAI_TERMINAL = Theme(
+    name="monokai-terminal",
+    primary="bright_magenta",  # Magenta headers for modern look
+    accent="bright_cyan",      # Bright cyan for status
+    dim="bright_black",        # Dim grey
+    success="green",           # Monokai green
+    warning="yellow",          # Monokai yellow
+    error="red",               # Monokai red
+    text="bright_white",       # Generic bright text
+    extended_colors=False,
+)
+
+NORD_FROST = Theme(
+    name="nord-frost",
+    primary="bright_blue",     # Frost blue for headers
+    accent="cyan",             # Frost cyan for running status
+    dim="bright_black",        # Blue-grey placeholders
+    success="green",           # Aurora green
+    warning="bright_yellow",   # Warm yellow (contrasts cold palette)
+    error="red",               # Aurora red
+    text="default",            # Snow white
+    extended_colors=False,
+)
+
+AMBER_TERMINAL = Theme(
+    name="amber-terminal",
+    primary="yellow",          # Amber for headers, main UI
+    accent="bright_yellow",    # Bright amber for highlights
+    dim="bright_black",        # Dark grey separators
+    success="green",           # Green for success (only non-amber)
+    warning="bright_yellow",   # Bright amber for warnings
+    error="red",               # Red for errors (only other non-amber)
+    text="bright_white",       # Warm white text
+    extended_colors=False,
+)
+
+# Map of all available preset themes
+PRESET_THEMES = {
+    "default": DEFAULT_THEME,
+    "forge-dark": FORGE_DARK,
+    "solarized-tui": SOLARIZED_TUI,
+    "monokai-terminal": MONOKAI_TERMINAL,
+    "nord-frost": NORD_FROST,
+    "amber-terminal": AMBER_TERMINAL,
+}
