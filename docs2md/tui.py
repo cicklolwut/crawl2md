@@ -974,10 +974,11 @@ def draw_config_menu_overlay(
         return
 
     # Define menu content - field names and labels
+    # Use state edit buffers to show edited (but not yet saved) values
     fields = [
-        ("Whitelist (restrict_prefix)", config.restrict_prefix or ""),
-        ("Blacklist (exclude_patterns)", ", ".join(config.exclude_patterns) if config.exclude_patterns else ""),
-        ("Auto-scroll logs", "Enabled" if getattr(stats, 'auto_scroll', True) else "Disabled"),
+        ("Whitelist (restrict_prefix)", state.whitelist_edit),
+        ("Blacklist (exclude_patterns)", ", ".join(state.blacklist_edit) if state.blacklist_edit else ""),
+        ("Auto-scroll logs", "Enabled" if state.autoscroll_edit else "Disabled"),
     ]
 
     # Calculate box dimensions (60% width, auto height)
@@ -1613,23 +1614,72 @@ def draw_errors_window(
                 pass
             return 0
 
+        # Build warning and error display lines
+        warn_attr = curses.color_pair(2) if curses.has_colors() else curses.A_BOLD
+        warn_display_lines = []
+        for entry in warn_entries:
+            warn_line = f"WARN: {entry.message}"
+            warn_display_lines.append(warn_line)
+
+        error_display_lines = []
+        for entry in error_entries:
+            error_line = format_error_line(str(entry), show_full_urls)
+            error_display_lines.append(error_line)
+            if entry.source_url:
+                source_display = _normalize_log_rest(entry.source_url, show_full_urls)
+                source_line = "         src: " + source_display
+                error_display_lines.append(source_line)
+
+        num_warnings = len(warn_display_lines)
+        num_errors = len(error_display_lines)
+
+        # Dynamic space allocation: each section gets up to half
+        has_both = num_warnings > 0 and num_errors > 0
+        separator_lines = 1 if has_both else 0
+        usable_lines = available_lines - separator_lines
+        max_per_section = usable_lines // 2
+
+        # Calculate how many lines each section CAN display
+        max_warnings_display = min(num_warnings, max_per_section) if num_warnings > 0 else 0
+        max_errors_display = min(num_errors, max_per_section) if num_errors > 0 else 0
+
+        # Distribute leftover space
+        used_lines = max_warnings_display + max_errors_display
+        leftover = usable_lines - used_lines
+
+        if leftover > 0:
+            if num_warnings > max_warnings_display:
+                extra = min(leftover, num_warnings - max_warnings_display)
+                max_warnings_display += extra
+                leftover -= extra
+            if leftover > 0 and num_errors > max_errors_display:
+                extra = min(leftover, num_errors - max_errors_display)
+                max_errors_display += extra
+
         current_y = inner_y
 
-        # Draw pinned warnings at top (yellow if colors available)
-        warn_attr = curses.color_pair(2) if curses.has_colors() else curses.A_BOLD
-        for entry in warn_entries:
-            if current_y >= inner_y + available_lines:
-                break
-            try:
-                warn_line = f"WARN: {entry.message}"
-                truncated = truncate_string(warn_line, max_line_width)
-                win.addnstr(current_y, inner_x, truncated, max_line_width, warn_attr)
-                current_y += 1
-            except curses.error:
-                pass
+        # Warnings section: independent scrolling within its viewport
+        if num_warnings > 0 and max_warnings_display > 0:
+            # Each section independently clamps scroll to its valid range
+            warn_max_scroll = max(0, num_warnings - max_warnings_display)
+            warn_scroll = min(scroll_offset, warn_max_scroll)
 
-        # Add separator if we have both warnings and errors
-        if warn_entries and error_entries and current_y < inner_y + available_lines:
+            warn_start = warn_scroll
+            warn_end = min(warn_start + max_warnings_display, num_warnings)
+            warnings_to_show = warn_display_lines[warn_start:warn_end]
+
+            for warn_line in warnings_to_show:
+                if current_y >= inner_y + available_lines:
+                    break
+                try:
+                    truncated = truncate_string(warn_line, max_line_width)
+                    win.addnstr(current_y, inner_x, truncated, max_line_width, warn_attr)
+                    current_y += 1
+                except curses.error:
+                    pass
+
+        # Separator
+        if has_both and current_y < inner_y + available_lines:
             try:
                 separator = "-" * min(max_line_width, 20)
                 sep_attr = curses.color_pair(5) if curses.has_colors() else curses.A_DIM
@@ -1638,46 +1688,31 @@ def draw_errors_window(
             except curses.error:
                 pass
 
-        # Calculate remaining space for errors
-        remaining_lines = (inner_y + available_lines) - current_y
+        # Errors section: independent scrolling within its viewport
+        if num_errors > 0 and max_errors_display > 0:
+            # Each section independently clamps scroll to its valid range
+            error_max_scroll = max(0, num_errors - max_errors_display)
+            error_scroll = min(scroll_offset, error_max_scroll)
 
-        if remaining_lines <= 0 or not error_entries:
-            return len(warn_entries) + (1 if warn_entries and error_entries else 0)
+            error_start = error_scroll
+            error_end = min(error_start + max_errors_display, num_errors)
+            errors_to_show = error_display_lines[error_start:error_end]
 
-        # Build display lines for errors
-        display_lines = []
-        for entry in error_entries:
-            error_line = format_error_line(str(entry), show_full_urls)
-            display_lines.append(error_line)
-            if entry.source_url:
-                source_display = _normalize_log_rest(entry.source_url, show_full_urls)
-                source_line = "         src: " + source_display
-                display_lines.append(source_line)
+            for error_line in errors_to_show:
+                if current_y >= inner_y + available_lines:
+                    break
+                try:
+                    sanitized = error_line.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+                    truncated = truncate_string(sanitized, max_line_width)
+                    win.addnstr(current_y, inner_x, truncated, max_line_width)
+                    current_y += 1
+                except curses.error:
+                    pass
 
-        total_error_lines = len(display_lines)
-
-        # Calculate which error lines to show based on scroll offset
-        newest_index = total_error_lines - 1
-        oldest_visible_index = max(0, newest_index - scroll_offset - remaining_lines + 1)
-        newest_visible_index = newest_index - scroll_offset
-
-        lines_to_show = display_lines[oldest_visible_index : newest_visible_index + 1]
-
-        # Draw error lines
-        for line in lines_to_show:
-            if current_y >= inner_y + available_lines:
-                break
-            try:
-                sanitized_line = line.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
-                truncated_line = truncate_string(sanitized_line, max_line_width)
-                win.addnstr(current_y, inner_x, truncated_line, max_line_width)
-                current_y += 1
-            except curses.error:
-                pass
-
-        # Return total lines for scroll calculation
-        pinned_lines = len(warn_entries) + (1 if warn_entries and error_entries else 0)
-        return pinned_lines + total_error_lines
+        # Return the larger of the two max scrolls for proper scroll limit calculation
+        warn_max = max(0, num_warnings - max_warnings_display) if num_warnings > 0 else 0
+        error_max = max(0, num_errors - max_errors_display) if num_errors > 0 else 0
+        return max(warn_max, error_max)
 
     except curses.error:
         return 0  # Window too small
@@ -2904,6 +2939,7 @@ def _tui_loop(
     scroll_offset_errors = 0
     scroll_offset_queue = 0
     auto_scroll = True  # Start with auto-scroll enabled for log window
+    auto_scroll_errors = True  # Start with auto-scroll enabled for errors/warnings window
     auto_center_queue = True  # Start with auto-center enabled for queue window
     prev_processing_idx = -1  # Track previous processing index for stable auto-center
     spinner_frame = 0
@@ -3018,6 +3054,7 @@ def _tui_loop(
                 scroll_offset_errors = 0
                 scroll_offset_queue = 0
                 auto_scroll = True
+                auto_scroll_errors = True
                 # Don't reset prev_processing_idx - maintain queue position across resize
                 needs_redraw = True
             except curses.error:
@@ -3079,7 +3116,12 @@ def _tui_loop(
                 errors_height = rect_height(errors_rect)
                 visible_errors_height = max(1, errors_height - 2)
                 max_scroll_offset_errors = max(0, total_errors - visible_errors_height)
-                scroll_offset_errors = max(0, min(scroll_offset_errors, max_scroll_offset_errors))
+
+                # Auto-scroll to show newest warnings (bottom)
+                if auto_scroll_errors:
+                    scroll_offset_errors = max_scroll_offset_errors
+                else:
+                    scroll_offset_errors = max(0, min(scroll_offset_errors, max_scroll_offset_errors))
 
             # Calculate max scroll for queue (BEFORE rendering to fix scroll bug)
             total_queue = len(stats.queue_history)
@@ -3233,13 +3275,15 @@ def _tui_loop(
                 if key != -1:  # Only process if a key was pressed
                     should_close = handle_config_menu_input(config_menu_state, key, config, stats)
                     if should_close:
-                        show_config_menu = False
-                        config_menu_state = None
                         # If saving, apply auto_scroll change and show confirmation
                         if should_close == "save":
                             auto_scroll = config_menu_state.autoscroll_edit
                             config_save_message = "Configuration updated"
                             config_save_message_time = time.time()
+                        # Close menu and clear screen to remove ghost artifacts
+                        show_config_menu = False
+                        config_menu_state = None
+                        stdscr.erase()  # Clear screen to remove menu overlay
                     needs_redraw = True
             elif key == ord("q") or key == ord("Q"):
                 # Request exit - this will stop the crawler if still running
@@ -3254,6 +3298,7 @@ def _tui_loop(
                 if show_config_menu:
                     show_config_menu = False
                     config_menu_state = None
+                    stdscr.erase()  # Clear screen to remove menu overlay
                 else:
                     show_config_menu = True
                     # Initialize config menu state with current values
@@ -3360,7 +3405,8 @@ def _tui_loop(
                     # On different systems, scroll down can be BUTTON5_PRESSED or 2097152
                     if button == curses.BUTTON4_PRESSED:  # Scroll wheel up
                         if in_errors:
-                            scroll_offset_errors = min(scroll_offset_errors + 3, max_scroll_offset_errors)
+                            scroll_offset_errors = max(scroll_offset_errors - 3, 0)  # Scroll up = earlier content (decrease offset)
+                            auto_scroll_errors = False  # Disable auto-scroll on manual scroll
                         elif in_queue:
                             auto_center_queue = False  # Disable auto-center on manual scroll
                             scroll_offset_queue = max(scroll_offset_queue - 3, 0)  # Scroll up = earlier items
@@ -3370,7 +3416,10 @@ def _tui_loop(
                         needs_redraw = True
                     elif button == 2097152 or button == getattr(curses, 'BUTTON5_PRESSED', 2097152):  # Scroll wheel down
                         if in_errors:
-                            scroll_offset_errors = max(scroll_offset_errors - 3, 0)
+                            scroll_offset_errors = min(scroll_offset_errors + 3, max_scroll_offset_errors)  # Scroll down = later content (increase offset)
+                            # Re-enable auto-scroll if scrolled to the bottom
+                            if scroll_offset_errors >= max_scroll_offset_errors:
+                                auto_scroll_errors = True
                         elif in_queue:
                             auto_center_queue = False  # Disable auto-center on manual scroll
                             scroll_offset_queue = min(scroll_offset_queue + 3, max_scroll_offset_queue)  # Scroll down = later items

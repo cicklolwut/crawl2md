@@ -141,9 +141,10 @@ class CrawlStats:
         elif log_type == LogType.WARN:
             self.warn_count += 1
             self.warn_logs.append(entry)
-            # Keep only top 3 warnings for pinned display
-            if len(self.warn_logs) > 3:
+            # Keep warnings within max_lines limit (same as errors)
+            if max_lines > 0 and len(self.warn_logs) > max_lines:
                 self.warn_logs.pop(0)
+                self.logs_removed += 1
         elif log_type in {LogType.FETCH, LogType.SAVE, LogType.SKIP, LogType.INFO}:
             self.main_logs.append(entry)
             if max_lines > 0 and len(self.main_logs) > max_lines:
