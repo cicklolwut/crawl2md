@@ -108,6 +108,18 @@ class ConfigFormState:
     submitted: bool = False                        # User pressed submit
     cancelled: bool = False                        # User pressed cancel
     on_subfield: bool = False                      # True if cursor is on sub-field, False if on toggle
+
+
+@dataclass
+class ConfigMenuState:
+    """State for mid-crawl config menu overlay."""
+    current_field: int = 0                         # Currently selected field (0-2)
+    editing: bool = False                          # Whether currently editing a field
+    whitelist_edit: str = ""                       # Temp buffer for restrict_prefix
+    blacklist_edit: List[str] = field(default_factory=list)  # Temp buffer for exclude_patterns
+    autoscroll_edit: bool = True                   # Temp buffer for autoscroll
+    cursor_pos: int = 0                            # Cursor position for text field editing
+    blacklist_cursor: int = 0                      # Which blacklist item is selected
     current_profile: Optional[str] = None          # Currently selected profile name
     on_profile_selector: bool = False              # True if cursor is on profile selector
     multiselect_mode: bool = False                 # True if in multi-select mode for list fields
@@ -863,6 +875,7 @@ def draw_help_overlay(stdscr: "curses.window", height: int, width: int) -> None:
         "  p          Pause/resume crawl",
         "  c          Re-center queue on current item",
         "  u          Toggle URL display (paths/full)",
+        "  m          Open configuration menu",
         "  q          Quit (exit TUI)",
         "",
         "Help:",
@@ -932,6 +945,198 @@ def draw_help_overlay(stdscr: "curses.window", height: int, width: int) -> None:
                         stdscr.addstr(y_pos, line_x, display_line, curses.A_REVERSE)
                     except curses.error:
                         pass
+
+    except curses.error:
+        pass  # Terminal too small or other error
+
+
+def draw_config_menu_overlay(
+    stdscr: "curses.window",
+    height: int,
+    width: int,
+    config: Config,
+    stats: "CrawlStats",
+    state: ConfigMenuState,
+) -> None:
+    """
+    Draw a centered config menu overlay for mid-crawl configuration changes.
+
+    Args:
+        stdscr: Curses window to draw in
+        height: Terminal height in rows
+        width: Terminal width in columns
+        config: Current configuration object
+        stats: Crawl stats (for auto_scroll state)
+        state: Current menu state
+    """
+    # Return early if terminal too small
+    if height < 20 or width < 40:
+        return
+
+    # Define menu content - field names and labels
+    fields = [
+        ("Whitelist (restrict_prefix)", config.restrict_prefix or ""),
+        ("Blacklist (exclude_patterns)", ", ".join(config.exclude_patterns) if config.exclude_patterns else ""),
+        ("Auto-scroll logs", "Enabled" if getattr(stats, 'auto_scroll', True) else "Disabled"),
+    ]
+
+    # Calculate box dimensions (60% width, auto height)
+    box_width = min(int(width * 0.6), 80)
+    # Height: title + blank + fields*2 (label+value) + blank + help line + borders
+    box_height = min(3 + len(fields) * 2 + 2 + 2, height - 4)
+
+    # Calculate position (centered)
+    start_y = max(0, (height - box_height) // 2)
+    start_x = max(0, (width - box_width) // 2)
+
+    try:
+        # Draw box background (filled with spaces)
+        for i in range(box_height):
+            y_pos = start_y + i
+            if 0 <= y_pos < height:
+                try:
+                    stdscr.addstr(y_pos, start_x, " " * box_width, curses.A_REVERSE)
+                except curses.error:
+                    pass
+
+        # Draw border
+        for i in range(box_height):
+            y_pos = start_y + i
+            if 0 <= y_pos < height:
+                if i == 0 or i == box_height - 1:
+                    # Top and bottom border
+                    border = "+" + "-" * (box_width - 2) + "+"
+                    try:
+                        if curses.has_colors():
+                            stdscr.addstr(y_pos, start_x, border, curses.color_pair(4) | curses.A_BOLD | curses.A_REVERSE)
+                        else:
+                            stdscr.addstr(y_pos, start_x, border, curses.A_REVERSE | curses.A_BOLD)
+                    except curses.error:
+                        pass
+                else:
+                    # Side borders
+                    try:
+                        if curses.has_colors():
+                            stdscr.addstr(y_pos, start_x, "|", curses.color_pair(4) | curses.A_BOLD | curses.A_REVERSE)
+                            stdscr.addstr(y_pos, start_x + box_width - 1, "|", curses.color_pair(4) | curses.A_BOLD | curses.A_REVERSE)
+                        else:
+                            stdscr.addstr(y_pos, start_x, "|", curses.A_REVERSE | curses.A_BOLD)
+                            stdscr.addstr(y_pos, start_x + box_width - 1, "|", curses.A_REVERSE | curses.A_BOLD)
+                    except curses.error:
+                        pass
+
+        # Draw title (centered)
+        title = "Mid-Crawl Configuration"
+        title_y = start_y + 1
+        title_x = start_x + (box_width - len(title)) // 2
+        try:
+            if curses.has_colors():
+                stdscr.addstr(title_y, title_x, title, curses.color_pair(1) | curses.A_BOLD | curses.A_REVERSE)
+            else:
+                stdscr.addstr(title_y, title_x, title, curses.A_REVERSE | curses.A_BOLD)
+        except curses.error:
+            pass
+
+        # Draw fields
+        content_y = start_y + 3
+        content_width = box_width - 4  # Leave padding
+
+        for idx, (label, value) in enumerate(fields):
+            field_y = content_y + idx * 2
+            if field_y >= start_y + box_height - 3:
+                break  # Don't overflow box
+
+            # Determine if this field is selected and if we're editing it
+            is_selected = (idx == state.current_field)
+            is_editing = (is_selected and state.editing)
+
+            # Show cursor/indicator for selected field
+            indicator = "> " if is_selected else "  "
+
+            try:
+                # Draw label with indicator
+                label_text = f"{indicator}{label}:"
+                if len(label_text) > content_width:
+                    label_text = label_text[:content_width - 3] + "..."
+
+                label_x = start_x + 2
+                if curses.has_colors():
+                    label_attr = curses.color_pair(6) | curses.A_BOLD | curses.A_REVERSE if is_selected else curses.color_pair(1) | curses.A_REVERSE
+                else:
+                    label_attr = curses.A_BOLD | curses.A_REVERSE if is_selected else curses.A_REVERSE
+                stdscr.addstr(field_y, label_x, label_text, label_attr)
+
+                # Draw value (with edit indicator if editing)
+                value_y = field_y + 1
+
+                # Get current edit value if editing this field
+                if is_editing:
+                    if idx == 0:  # Whitelist
+                        display_value = state.whitelist_edit
+                    elif idx == 1:  # Blacklist
+                        display_value = ", ".join(state.blacklist_edit) if state.blacklist_edit else ""
+                    elif idx == 2:  # Auto-scroll
+                        display_value = "Enabled" if state.autoscroll_edit else "Disabled"
+                    else:
+                        display_value = value
+                else:
+                    display_value = value
+
+                # For bool fields in edit mode, show toggle indicator
+                if is_editing and idx == 2:  # Auto-scroll bool field
+                    display_value = f"[{'X' if state.autoscroll_edit else ' '}] {display_value}"
+
+                value_text = f"    {display_value}"
+                if len(value_text) > content_width:
+                    value_text = value_text[:content_width - 3] + "..."
+
+                value_x = start_x + 2
+                if curses.has_colors():
+                    value_attr = curses.color_pair(1) | curses.A_REVERSE
+                    if is_editing:
+                        value_attr = curses.color_pair(2) | curses.A_REVERSE  # Yellow for editing
+                else:
+                    value_attr = curses.A_REVERSE
+                    if is_editing:
+                        value_attr = curses.A_REVERSE | curses.A_BOLD
+                stdscr.addstr(value_y, value_x, value_text, value_attr)
+
+                # Show cursor in edit mode for text fields
+                if is_editing and idx < 2:  # Text fields (whitelist, blacklist)
+                    cursor_x = value_x + 4 + state.cursor_pos
+                    if cursor_x < start_x + box_width - 2:
+                        try:
+                            stdscr.addstr(value_y, cursor_x, "_", curses.A_REVERSE | curses.A_BLINK)
+                        except curses.error:
+                            pass
+
+            except curses.error:
+                pass
+
+        # Draw help line at bottom
+        help_y = start_y + box_height - 2
+        help_x = start_x + 2
+
+        if state.editing:
+            # Show editing help
+            if state.current_field == 2:  # Bool field
+                help_text = "Space: toggle | Enter: save | Esc: cancel"
+            else:  # Text fields
+                help_text = "Type to edit | Enter: save | Esc: cancel"
+        else:
+            # Show navigation help
+            help_text = "↑/↓ or j/k: navigate | Enter: edit | m/Esc: close"
+
+        if len(help_text) > content_width:
+            help_text = help_text[:content_width - 3] + "..."
+
+        try:
+            if curses.has_colors():
+                stdscr.addstr(help_y, help_x, help_text, curses.color_pair(5) | curses.A_REVERSE)
+            else:
+                stdscr.addstr(help_y, help_x, help_text, curses.A_REVERSE | curses.A_DIM)
+        except curses.error:
+            pass
 
     except curses.error:
         pass  # Terminal too small or other error
@@ -2316,6 +2521,145 @@ def _handle_edit_mode_input(state: ConfigFormState, key: int) -> None:
         state.cursor_pos += 1
 
 
+def handle_config_menu_input(
+    state: ConfigMenuState,
+    key: int,
+    config: Config,
+    stats: "CrawlStats",
+) -> bool:
+    """
+    Handle keyboard input for config menu overlay.
+
+    Args:
+        state: Current menu state
+        key: Key code pressed
+        config: Current configuration object
+        stats: Crawl stats (for auto_scroll state)
+
+    Returns:
+        True if menu should close, False otherwise
+    """
+    # If in editing mode, handle edit-specific keys
+    if state.editing:
+        current_field = state.current_field
+
+        if current_field == 0:  # Whitelist (text field)
+            if key == 27:  # Escape - cancel edit
+                state.editing = False
+                state.whitelist_edit = config.restrict_prefix or ""
+                state.cursor_pos = 0
+            elif key == ord('\n') or key == curses.KEY_ENTER or key == 10:
+                # Confirm edit (but don't apply yet - that's next plan)
+                state.editing = False
+            elif key == curses.KEY_LEFT:
+                if state.cursor_pos > 0:
+                    state.cursor_pos -= 1
+            elif key == curses.KEY_RIGHT:
+                if state.cursor_pos < len(state.whitelist_edit):
+                    state.cursor_pos += 1
+            elif key == curses.KEY_HOME:
+                state.cursor_pos = 0
+            elif key == curses.KEY_END:
+                state.cursor_pos = len(state.whitelist_edit)
+            elif key == curses.KEY_BACKSPACE or key == 127 or key == 8:
+                if state.cursor_pos > 0:
+                    state.whitelist_edit = (
+                        state.whitelist_edit[:state.cursor_pos - 1] +
+                        state.whitelist_edit[state.cursor_pos:]
+                    )
+                    state.cursor_pos -= 1
+            elif key == curses.KEY_DC or key == 330:
+                if state.cursor_pos < len(state.whitelist_edit):
+                    state.whitelist_edit = (
+                        state.whitelist_edit[:state.cursor_pos] +
+                        state.whitelist_edit[state.cursor_pos + 1:]
+                    )
+            elif 32 <= key <= 126:  # Printable ASCII
+                char = chr(key)
+                state.whitelist_edit = (
+                    state.whitelist_edit[:state.cursor_pos] +
+                    char +
+                    state.whitelist_edit[state.cursor_pos:]
+                )
+                state.cursor_pos += 1
+
+        elif current_field == 1:  # Blacklist (text field with comma-separated values)
+            if key == 27:  # Escape - cancel edit
+                state.editing = False
+                state.blacklist_edit = config.exclude_patterns.copy() if config.exclude_patterns else []
+                state.cursor_pos = 0
+            elif key == ord('\n') or key == curses.KEY_ENTER or key == 10:
+                # Confirm edit
+                state.editing = False
+            elif key == curses.KEY_LEFT:
+                if state.cursor_pos > 0:
+                    state.cursor_pos -= 1
+            elif key == curses.KEY_RIGHT:
+                current_text = ", ".join(state.blacklist_edit)
+                if state.cursor_pos < len(current_text):
+                    state.cursor_pos += 1
+            elif key == curses.KEY_HOME:
+                state.cursor_pos = 0
+            elif key == curses.KEY_END:
+                current_text = ", ".join(state.blacklist_edit)
+                state.cursor_pos = len(current_text)
+            elif key == curses.KEY_BACKSPACE or key == 127 or key == 8:
+                current_text = ", ".join(state.blacklist_edit)
+                if state.cursor_pos > 0:
+                    new_text = current_text[:state.cursor_pos - 1] + current_text[state.cursor_pos:]
+                    state.blacklist_edit = [x.strip() for x in new_text.split(",") if x.strip()]
+                    state.cursor_pos -= 1
+            elif key == curses.KEY_DC or key == 330:
+                current_text = ", ".join(state.blacklist_edit)
+                if state.cursor_pos < len(current_text):
+                    new_text = current_text[:state.cursor_pos] + current_text[state.cursor_pos + 1:]
+                    state.blacklist_edit = [x.strip() for x in new_text.split(",") if x.strip()]
+            elif 32 <= key <= 126:  # Printable ASCII
+                char = chr(key)
+                current_text = ", ".join(state.blacklist_edit)
+                new_text = current_text[:state.cursor_pos] + char + current_text[state.cursor_pos:]
+                state.blacklist_edit = [x.strip() for x in new_text.split(",") if x.strip()]
+                state.cursor_pos += 1
+
+        elif current_field == 2:  # Auto-scroll (bool field)
+            if key == 27:  # Escape - cancel edit
+                state.editing = False
+                state.autoscroll_edit = getattr(stats, 'auto_scroll', True)
+            elif key == ord('\n') or key == curses.KEY_ENTER or key == 10:
+                # Confirm edit
+                state.editing = False
+            elif key == ord(' '):  # Space - toggle bool
+                state.autoscroll_edit = not state.autoscroll_edit
+
+    else:
+        # Navigation mode (not editing)
+        if key == ord('m') or key == ord('M') or key == 27:  # 'm' or Escape - close menu
+            return True
+        elif key == curses.KEY_UP or key == ord('k') or key == ord('K'):
+            # Move up
+            if state.current_field > 0:
+                state.current_field -= 1
+        elif key == curses.KEY_DOWN or key == ord('j') or key == ord('J'):
+            # Move down
+            if state.current_field < 2:  # 3 fields total (0-2)
+                state.current_field += 1
+        elif key == ord('\n') or key == curses.KEY_ENTER or key == 10:
+            # Enter - start editing current field
+            state.editing = True
+            # Initialize edit buffers with current values
+            if state.current_field == 0:  # Whitelist
+                state.whitelist_edit = config.restrict_prefix or ""
+                state.cursor_pos = len(state.whitelist_edit)
+            elif state.current_field == 1:  # Blacklist
+                state.blacklist_edit = config.exclude_patterns.copy() if config.exclude_patterns else []
+                current_text = ", ".join(state.blacklist_edit)
+                state.cursor_pos = len(current_text)
+            elif state.current_field == 2:  # Auto-scroll
+                state.autoscroll_edit = getattr(stats, 'auto_scroll', True)
+
+    return False  # Keep menu open
+
+
 def _build_config_from_state(base_config: Config, state: ConfigFormState) -> Config:
     """
     Build a Config object from form state.
@@ -2548,6 +2892,10 @@ def _tui_loop(
     user_requested_exit = False
     crawl_done = False
 
+    # Config menu overlay state
+    show_config_menu = False
+    config_menu_state = None
+
     # URL display toggle (False = show paths only, True = show full URLs)
     show_full_urls = False
 
@@ -2754,7 +3102,7 @@ def _tui_loop(
             stdscr.move(help_y, 0)
             stdscr.clrtoeol()
 
-            help_text = "q:quit  p:pause  c:center  u:url  ↑/↓:scroll  h:help"
+            help_text = "q:quit  p:pause  c:center  u:url  m:menu  ↑/↓:scroll  h:help"
             if crawl_done:
                 help_text += "  (finished - press q to exit)"
 
@@ -2803,6 +3151,13 @@ def _tui_loop(
             except curses.error:
                 pass
 
+        # 12b. Show config menu overlay if requested
+        if show_config_menu and config_menu_state is not None:
+            try:
+                draw_config_menu_overlay(stdscr, height, width, config, stats, config_menu_state)
+            except curses.error:
+                pass
+
         # 13. Final screen update
         try:
             stdscr.noutrefresh()
@@ -2816,13 +3171,40 @@ def _tui_loop(
         # 13. Handle keyboard input
         try:
             key = stdscr.getch()
-            if key == ord("q") or key == ord("Q"):
+
+            # If config menu is open, route keys to menu handler
+            if show_config_menu and config_menu_state is not None:
+                if key != -1:  # Only process if a key was pressed
+                    should_close = handle_config_menu_input(config_menu_state, key, config, stats)
+                    if should_close:
+                        show_config_menu = False
+                        config_menu_state = None
+                    needs_redraw = True
+            elif key == ord("q") or key == ord("Q"):
                 # Request exit - this will stop the crawler if still running
                 user_requested_exit = True
                 stats.stop_requested = True
             elif key == ord("h") or key == ord("H"):
                 # Toggle help overlay
                 show_help_overlay = not show_help_overlay
+                needs_redraw = True
+            elif key == ord("m") or key == ord("M"):
+                # Toggle config menu
+                if show_config_menu:
+                    show_config_menu = False
+                    config_menu_state = None
+                else:
+                    show_config_menu = True
+                    # Initialize config menu state with current values
+                    config_menu_state = ConfigMenuState(
+                        current_field=0,
+                        editing=False,
+                        whitelist_edit=config.restrict_prefix or "",
+                        blacklist_edit=config.exclude_patterns.copy() if config.exclude_patterns else [],
+                        autoscroll_edit=auto_scroll,
+                        cursor_pos=0,
+                        blacklist_cursor=0,
+                    )
                 needs_redraw = True
             elif key == 27:  # Esc key
                 # Close help overlay if open
