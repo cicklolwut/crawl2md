@@ -108,18 +108,6 @@ class ConfigFormState:
     submitted: bool = False                        # User pressed submit
     cancelled: bool = False                        # User pressed cancel
     on_subfield: bool = False                      # True if cursor is on sub-field, False if on toggle
-
-
-@dataclass
-class ConfigMenuState:
-    """State for mid-crawl config menu overlay."""
-    current_field: int = 0                         # Currently selected field (0-2)
-    editing: bool = False                          # Whether currently editing a field
-    whitelist_edit: str = ""                       # Temp buffer for restrict_prefix
-    blacklist_edit: List[str] = field(default_factory=list)  # Temp buffer for exclude_patterns
-    autoscroll_edit: bool = True                   # Temp buffer for autoscroll
-    cursor_pos: int = 0                            # Cursor position for text field editing
-    blacklist_cursor: int = 0                      # Which blacklist item is selected
     current_profile: Optional[str] = None          # Currently selected profile name
     on_profile_selector: bool = False              # True if cursor is on profile selector
     multiselect_mode: bool = False                 # True if in multi-select mode for list fields
@@ -216,6 +204,18 @@ class ConfigMenuState:
                     expanded[form_field.name] = False
 
         return cls(values=values, expanded=expanded)
+
+
+@dataclass
+class ConfigMenuState:
+    """State for mid-crawl config menu overlay."""
+    current_field: int = 0                         # Currently selected field (0-2)
+    editing: bool = False                          # Whether currently editing a field
+    whitelist_edit: str = ""                       # Temp buffer for restrict_prefix
+    blacklist_edit: List[str] = field(default_factory=list)  # Temp buffer for exclude_patterns
+    autoscroll_edit: bool = True                   # Temp buffer for autoscroll
+    cursor_pos: int = 0                            # Cursor position for text field editing
+    blacklist_cursor: int = 0                      # Which blacklist item is selected
 
 
 # ============================================================================
@@ -1120,12 +1120,12 @@ def draw_config_menu_overlay(
         if state.editing:
             # Show editing help
             if state.current_field == 2:  # Bool field
-                help_text = "Space: toggle | Enter: save | Esc: cancel"
+                help_text = "Space: toggle | Enter: done | Esc: cancel"
             else:  # Text fields
-                help_text = "Type to edit | Enter: save | Esc: cancel"
+                help_text = "Type to edit | Enter: done | Esc: cancel"
         else:
             # Show navigation help
-            help_text = "↑/↓ or j/k: navigate | Enter: edit | m/Esc: close"
+            help_text = "↑/↓ or j/k: navigate | Enter: edit | s: save | m/Esc: cancel"
 
         if len(help_text) > content_width:
             help_text = help_text[:content_width - 3] + "..."
@@ -2521,12 +2521,40 @@ def _handle_edit_mode_input(state: ConfigFormState, key: int) -> None:
         state.cursor_pos += 1
 
 
+def _apply_config_changes(state: ConfigMenuState, config: Config, stats: "CrawlStats") -> None:
+    """
+    Apply config menu changes to the running crawler.
+
+    Thread-safely updates the configuration and crawler instance with new values
+    from the menu state.
+
+    Args:
+        state: Config menu state with edited values
+        config: Configuration object to update
+        stats: Crawl stats (contains crawler reference and auto_scroll)
+    """
+    # Update config.restrict_prefix
+    new_prefix = state.whitelist_edit.strip()
+    if new_prefix and not new_prefix.startswith("/"):
+        new_prefix = "/" + new_prefix
+    config.restrict_prefix = new_prefix if new_prefix else None
+
+    # Update config.exclude_patterns
+    config.exclude_patterns = state.blacklist_edit.copy() if state.blacklist_edit else []
+
+    # Update crawler's cached restrict_prefix (if crawler is available)
+    if hasattr(stats, 'crawler') and stats.crawler is not None:
+        stats.crawler.restrict_prefix = new_prefix if new_prefix else None
+
+    # Note: auto_scroll will be updated in _tui_loop after this function returns
+
+
 def handle_config_menu_input(
     state: ConfigMenuState,
     key: int,
     config: Config,
     stats: "CrawlStats",
-) -> bool:
+):
     """
     Handle keyboard input for config menu overlay.
 
@@ -2537,7 +2565,7 @@ def handle_config_menu_input(
         stats: Crawl stats (for auto_scroll state)
 
     Returns:
-        True if menu should close, False otherwise
+        False to keep menu open, True to close without saving, "save" to close with saving
     """
     # If in editing mode, handle edit-specific keys
     if state.editing:
@@ -2633,8 +2661,13 @@ def handle_config_menu_input(
 
     else:
         # Navigation mode (not editing)
-        if key == ord('m') or key == ord('M') or key == 27:  # 'm' or Escape - close menu
+        if key == ord('m') or key == ord('M') or key == 27:  # 'm' or Escape - close menu without saving
             return True
+        elif key == ord('s') or key == ord('S'):  # 's' - Save & Apply changes
+            # Apply configuration changes to running crawler
+            _apply_config_changes(state, config, stats)
+            # Signal that menu should close with a confirmation message
+            return "save"
         elif key == curses.KEY_UP or key == ord('k') or key == ord('K'):
             # Move up
             if state.current_field > 0:
@@ -2895,6 +2928,10 @@ def _tui_loop(
     # Config menu overlay state
     show_config_menu = False
     config_menu_state = None
+
+    # Config save confirmation message
+    config_save_message = None
+    config_save_message_time = 0.0
 
     # URL display toggle (False = show paths only, True = show full URLs)
     show_full_urls = False
@@ -3158,6 +3195,25 @@ def _tui_loop(
             except curses.error:
                 pass
 
+        # 12c. Show config save confirmation message (briefly)
+        if config_save_message and time.time() - config_save_message_time < 2.0:
+            try:
+                # Display centered message at top of screen
+                msg = f" {config_save_message} "
+                msg_x = max(0, (width - len(msg)) // 2)
+                msg_y = 1
+                if curses.has_colors():
+                    stdscr.addstr(msg_y, msg_x, msg, curses.color_pair(3) | curses.A_BOLD | curses.A_REVERSE)
+                else:
+                    stdscr.addstr(msg_y, msg_x, msg, curses.A_BOLD | curses.A_REVERSE)
+            except curses.error:
+                pass
+        else:
+            # Clear message after timeout
+            if config_save_message:
+                config_save_message = None
+                needs_redraw = True
+
         # 13. Final screen update
         try:
             stdscr.noutrefresh()
@@ -3179,6 +3235,11 @@ def _tui_loop(
                     if should_close:
                         show_config_menu = False
                         config_menu_state = None
+                        # If saving, apply auto_scroll change and show confirmation
+                        if should_close == "save":
+                            auto_scroll = config_menu_state.autoscroll_edit
+                            config_save_message = "Configuration updated"
+                            config_save_message_time = time.time()
                     needs_redraw = True
             elif key == ord("q") or key == ord("Q"):
                 # Request exit - this will stop the crawler if still running

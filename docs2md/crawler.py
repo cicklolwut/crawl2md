@@ -114,6 +114,7 @@ class CrawlStats:
     queue_history: List[QueueEntry] = field(default_factory=list)
     processing_index: int = -1
     queue_sample: List[str] = field(default_factory=list)
+    crawler: Optional["DocsCrawler"] = field(default=None, repr=False)
     in_flight: List[str] = field(default_factory=list)
 
     def add_log(self, log_type: LogType, message: str, url: Optional[str] = None, source_url: Optional[str] = None, max_lines: int = 0) -> None:
@@ -303,6 +304,7 @@ class DocsCrawler:
         self.pages_processed = 0
 
         self.stats = CrawlStats()
+        self.stats.crawler = self  # Allow TUI to access crawler for config updates
         self._seen_hashes: Dict[str, Path] = {}
         self._skip_counts: Dict[str, int] = {}  # Track repeated skips per URL
         self._skip_log_threshold = 3  # Suppress skip logs after this many repeats
