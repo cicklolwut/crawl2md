@@ -42,3 +42,4 @@ check_terminfo.py
 # OS
 .DS_Store
 Thumbs.db
+.planning/
