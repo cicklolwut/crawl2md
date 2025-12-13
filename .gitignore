@@ -1,12 +1,13 @@
-# Claude Code artifacts
-
 # Python
 __pycache__/
 *.py[cod]
+*.pyo
 *.egg-info/
+*.egg
 dist/
 build/
 .eggs/
+*.so
 
 # Virtual environments
 .venv/
@@ -17,7 +18,27 @@ env/
 .idea/
 .vscode/
 *.swp
+*.swo
+*~
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
 
 # Output
 output/
-docs-md
+docs-md/
+
+# Development artifacts (not README)
+prompts/
+whats-next.md
+PHASE*.md
+TUI_LAYOUT*.txt
+check_terminfo.py
+
+# OS
+.DS_Store
+Thumbs.db
