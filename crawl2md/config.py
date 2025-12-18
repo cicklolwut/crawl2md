@@ -1,9 +1,9 @@
 """
-Configuration handling for docs2md.
+Configuration handling for crawl2md.
 
 Supports loading configuration from:
-1. TOML config files (docs2md.toml)
-2. Environment variables (DOCS2MD_*)
+1. TOML config files (crawl2md.toml)
+2. Environment variables (CRAWL2MD_*)
 3. CLI arguments
 
 Precedence (highest to lowest): CLI > Environment > Config file > Defaults
@@ -30,7 +30,7 @@ from .theme import Theme, DEFAULT_THEME, PRESET_THEMES
 
 @dataclass
 class Config:
-    """Configuration container for docs2md.
+    """Configuration container for crawl2md.
 
     TUI is the default interface. Set no_tui=True to use plain terminal output.
     Dedupe compares markdown body content only, ignoring frontmatter differences.
@@ -45,7 +45,7 @@ class Config:
     delay: float = 0.3
     max_pages: Optional[int] = None
     no_frontmatter: bool = False
-    user_agent: str = "docs2md/0.1.0 (Documentation Crawler)"
+    user_agent: str = "crawl2md/0.1.0 (Documentation Crawler)"
     verbose: bool = False
     no_tui: bool = False
     dedupe: bool = False
@@ -138,28 +138,28 @@ def expand_variables(value: str, context: Dict[str, str]) -> str:
 
 def find_config_file() -> Optional[Path]:
     """
-    Search for docs2md.toml in standard locations.
+    Search for crawl2md.toml in standard locations.
 
     Search order:
     1. Current working directory
-    2. $XDG_CONFIG_HOME/docs2md/docs2md.toml
-    3. $HOME/.config/docs2md/docs2md.toml
+    2. $XDG_CONFIG_HOME/crawl2md/crawl2md.toml
+    3. $HOME/.config/crawl2md/crawl2md.toml
 
     Returns the first found config file path, or None if not found.
     """
-    cwd_config = Path.cwd() / "docs2md.toml"
+    cwd_config = Path.cwd() / "crawl2md.toml"
     if cwd_config.is_file():
         return cwd_config
 
     xdg_config_home = os.environ.get("XDG_CONFIG_HOME")
     if xdg_config_home:
-        xdg_config = Path(xdg_config_home) / "docs2md" / "docs2md.toml"
+        xdg_config = Path(xdg_config_home) / "crawl2md" / "crawl2md.toml"
         if xdg_config.is_file():
             return xdg_config
 
     home = os.environ.get("HOME")
     if home:
-        home_config = Path(home) / ".config" / "docs2md" / "docs2md.toml"
+        home_config = Path(home) / ".config" / "crawl2md" / "crawl2md.toml"
         if home_config.is_file():
             return home_config
 
@@ -174,7 +174,7 @@ def load_config_file(path: Optional[Path] = None) -> Dict[str, Any]:
         path: Explicit path to config file. If None, searches standard locations.
 
     Returns:
-        Dictionary of configuration values from the [docs2md] table,
+        Dictionary of configuration values from the [crawl2md] table,
         or empty dict if no config file found or tomllib not available.
     """
     if tomllib is None:
@@ -189,7 +189,7 @@ def load_config_file(path: Optional[Path] = None) -> Dict[str, Any]:
     try:
         with open(path, "rb") as f:
             data = tomllib.load(f)
-        return data.get("docs2md", {})
+        return data.get("crawl2md", {})
     except tomllib.TOMLDecodeError as e:
         print(f"Warning: TOML syntax error in {path}: {e}", file=sys.stderr)
         return {}
@@ -259,7 +259,7 @@ def load_saved_values(path: Optional[Path] = None) -> SavedValues:
         tags = ["api", "guide", "reference"]
         restrict_prefixes = ["/docs", "/api"]
         exclude_patterns = ["*.php", "/admin/*"]
-        user_agents = ["docs2md/0.1.0", "Mozilla/5.0"]
+        user_agents = ["crawl2md/0.1.0", "Mozilla/5.0"]
 
     Args:
         path: Explicit path to config file. If None, searches standard locations.
@@ -309,91 +309,91 @@ def load_env_config() -> Dict[str, Any]:
     Load configuration from environment variables.
 
     Supported variables:
-    - DOCS2MD_START_URL
-    - DOCS2MD_BASE_URL
-    - DOCS2MD_OUTPUT
-    - DOCS2MD_TAGS (comma-separated)
-    - DOCS2MD_RESTRICT_PREFIX
-    - DOCS2MD_EXCLUDE_PATTERNS (comma-separated)
-    - DOCS2MD_DELAY
-    - DOCS2MD_MAX_PAGES
-    - DOCS2MD_NO_FRONTMATTER
-    - DOCS2MD_USER_AGENT
-    - DOCS2MD_VERBOSE
-    - DOCS2MD_NO_TUI
-    - DOCS2MD_DEDUPE
-    - DOCS2MD_SCROLL_LINES
-    - DOCS2MD_MAX_LOG_LINES
+    - CRAWL2MD_START_URL
+    - CRAWL2MD_BASE_URL
+    - CRAWL2MD_OUTPUT
+    - CRAWL2MD_TAGS (comma-separated)
+    - CRAWL2MD_RESTRICT_PREFIX
+    - CRAWL2MD_EXCLUDE_PATTERNS (comma-separated)
+    - CRAWL2MD_DELAY
+    - CRAWL2MD_MAX_PAGES
+    - CRAWL2MD_NO_FRONTMATTER
+    - CRAWL2MD_USER_AGENT
+    - CRAWL2MD_VERBOSE
+    - CRAWL2MD_NO_TUI
+    - CRAWL2MD_DEDUPE
+    - CRAWL2MD_SCROLL_LINES
+    - CRAWL2MD_MAX_LOG_LINES
 
     Returns:
         Dictionary of configuration values from environment.
     """
     config: Dict[str, Any] = {}
 
-    if "DOCS2MD_START_URL" in os.environ:
-        config["start_url"] = os.environ["DOCS2MD_START_URL"]
+    if "CRAWL2MD_START_URL" in os.environ:
+        config["start_url"] = os.environ["CRAWL2MD_START_URL"]
 
-    if "DOCS2MD_BASE_URL" in os.environ:
-        config["base_url"] = os.environ["DOCS2MD_BASE_URL"]
+    if "CRAWL2MD_BASE_URL" in os.environ:
+        config["base_url"] = os.environ["CRAWL2MD_BASE_URL"]
 
-    if "DOCS2MD_OUTPUT" in os.environ:
-        config["output"] = os.environ["DOCS2MD_OUTPUT"]
+    if "CRAWL2MD_OUTPUT" in os.environ:
+        config["output"] = os.environ["CRAWL2MD_OUTPUT"]
 
-    if "DOCS2MD_TAGS" in os.environ:
-        tags_str = os.environ["DOCS2MD_TAGS"].strip()
+    if "CRAWL2MD_TAGS" in os.environ:
+        tags_str = os.environ["CRAWL2MD_TAGS"].strip()
         if tags_str:
             config["tags"] = [t.strip() for t in tags_str.split(",") if t.strip()]
 
-    if "DOCS2MD_RESTRICT_PREFIX" in os.environ:
-        config["restrict_prefix"] = os.environ["DOCS2MD_RESTRICT_PREFIX"]
+    if "CRAWL2MD_RESTRICT_PREFIX" in os.environ:
+        config["restrict_prefix"] = os.environ["CRAWL2MD_RESTRICT_PREFIX"]
 
-    if "DOCS2MD_EXCLUDE_PATTERNS" in os.environ:
-        patterns_str = os.environ["DOCS2MD_EXCLUDE_PATTERNS"].strip()
+    if "CRAWL2MD_EXCLUDE_PATTERNS" in os.environ:
+        patterns_str = os.environ["CRAWL2MD_EXCLUDE_PATTERNS"].strip()
         if patterns_str:
             config["exclude_patterns"] = [p.strip() for p in patterns_str.split(",") if p.strip()]
 
-    if "DOCS2MD_DELAY" in os.environ:
+    if "CRAWL2MD_DELAY" in os.environ:
         try:
-            delay = float(os.environ["DOCS2MD_DELAY"])
+            delay = float(os.environ["CRAWL2MD_DELAY"])
             if delay >= 0:
                 config["delay"] = delay
         except ValueError:
             pass
 
-    if "DOCS2MD_MAX_PAGES" in os.environ:
+    if "CRAWL2MD_MAX_PAGES" in os.environ:
         try:
-            max_pages = int(os.environ["DOCS2MD_MAX_PAGES"])
+            max_pages = int(os.environ["CRAWL2MD_MAX_PAGES"])
             if max_pages > 0:
                 config["max_pages"] = max_pages
         except ValueError:
             pass
 
-    if "DOCS2MD_NO_FRONTMATTER" in os.environ:
-        config["no_frontmatter"] = parse_bool_env(os.environ["DOCS2MD_NO_FRONTMATTER"])
+    if "CRAWL2MD_NO_FRONTMATTER" in os.environ:
+        config["no_frontmatter"] = parse_bool_env(os.environ["CRAWL2MD_NO_FRONTMATTER"])
 
-    if "DOCS2MD_USER_AGENT" in os.environ:
-        config["user_agent"] = os.environ["DOCS2MD_USER_AGENT"]
+    if "CRAWL2MD_USER_AGENT" in os.environ:
+        config["user_agent"] = os.environ["CRAWL2MD_USER_AGENT"]
 
-    if "DOCS2MD_VERBOSE" in os.environ:
-        config["verbose"] = parse_bool_env(os.environ["DOCS2MD_VERBOSE"])
+    if "CRAWL2MD_VERBOSE" in os.environ:
+        config["verbose"] = parse_bool_env(os.environ["CRAWL2MD_VERBOSE"])
 
-    if "DOCS2MD_NO_TUI" in os.environ:
-        config["no_tui"] = parse_bool_env(os.environ["DOCS2MD_NO_TUI"])
+    if "CRAWL2MD_NO_TUI" in os.environ:
+        config["no_tui"] = parse_bool_env(os.environ["CRAWL2MD_NO_TUI"])
 
-    if "DOCS2MD_DEDUPE" in os.environ:
-        config["dedupe"] = parse_bool_env(os.environ["DOCS2MD_DEDUPE"])
+    if "CRAWL2MD_DEDUPE" in os.environ:
+        config["dedupe"] = parse_bool_env(os.environ["CRAWL2MD_DEDUPE"])
 
-    if "DOCS2MD_SCROLL_LINES" in os.environ:
+    if "CRAWL2MD_SCROLL_LINES" in os.environ:
         try:
-            scroll_lines = int(os.environ["DOCS2MD_SCROLL_LINES"])
+            scroll_lines = int(os.environ["CRAWL2MD_SCROLL_LINES"])
             if scroll_lines >= 0:
                 config["scroll_lines"] = scroll_lines
         except ValueError:
             pass
 
-    if "DOCS2MD_MAX_LOG_LINES" in os.environ:
+    if "CRAWL2MD_MAX_LOG_LINES" in os.environ:
         try:
-            max_log_lines = int(os.environ["DOCS2MD_MAX_LOG_LINES"])
+            max_log_lines = int(os.environ["CRAWL2MD_MAX_LOG_LINES"])
             if max_log_lines >= 0:
                 config["max_log_lines"] = max_log_lines
         except ValueError:
@@ -525,7 +525,7 @@ def save_profile(profile_name: str, config: Config, path: Optional[Path] = None)
         True if save succeeded, False otherwise.
     """
     if path is None:
-        path = Path.cwd() / "docs2md.toml"
+        path = Path.cwd() / "crawl2md.toml"
 
     # Read existing config or start fresh
     existing_data = {}
@@ -566,7 +566,7 @@ def save_profile(profile_name: str, config: Config, path: Optional[Path] = None)
         profile_data["max_pages"] = config.max_pages
     if config.no_frontmatter:
         profile_data["no_frontmatter"] = config.no_frontmatter
-    if config.user_agent and config.user_agent != "docs2md/0.1.0 (Documentation Crawler)":
+    if config.user_agent and config.user_agent != "crawl2md/0.1.0 (Documentation Crawler)":
         profile_data["user_agent"] = config.user_agent
     if config.dedupe:
         profile_data["dedupe"] = config.dedupe
@@ -609,7 +609,7 @@ def save_custom_value(field: str, value: str, path: Optional[Path] = None) -> bo
         True if save succeeded, False otherwise.
     """
     if path is None:
-        path = Path.cwd() / "docs2md.toml"
+        path = Path.cwd() / "crawl2md.toml"
 
     # Map field names to saved section keys
     field_map = {

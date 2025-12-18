@@ -3,21 +3,20 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "docs2md"
+name = "crawl2md"
 version = "0.1.0"
 description = "Crawl documentation websites and convert to Markdown files"
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.9"
 authors = [
-    {name = "docs2md contributors"}
+    {name = "crawl2md contributors"}
 ]
 keywords = ["documentation", "markdown", "crawler", "converter", "obsidian"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
@@ -45,15 +44,15 @@ dev = [
 ]
 
 [project.scripts]
-docs2md = "docs2md.cli:main"
+crawl2md = "crawl2md.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/cicklolwut/docs2md"
-Repository = "https://github.com/cicklolwut/docs2md"
+Homepage = "https://github.com/cicklolwut/crawl2md"
+Repository = "https://github.com/cicklolwut/crawl2md"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["docs2md*"]
+include = ["crawl2md*"]
 
 [tool.black]
 line-length = 88

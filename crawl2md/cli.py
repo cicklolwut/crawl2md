@@ -1,7 +1,7 @@
 """
-Command-line interface for docs2md.
+Command-line interface for crawl2md.
 
-Provides the main entry point and argument parsing for the docs2md tool.
+Provides the main entry point and argument parsing for the crawl2md tool.
 """
 
 import argparse
@@ -24,9 +24,9 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
         Parsed arguments namespace.
     """
     parser = argparse.ArgumentParser(
-        prog="docs2md",
+        prog="crawl2md",
         description="Crawl documentation websites and convert to Markdown files.",
-        epilog="For more information, see the man page: man docs2md",
+        epilog="For more information, see the man page: man crawl2md",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
@@ -151,7 +151,7 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--version",
         action="version",
-        version=f"docs2md {__version__}",
+        version=f"crawl2md {__version__}",
     )
 
     return parser.parse_args(args)
@@ -159,7 +159,7 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
 
 def main(args: Optional[List[str]] = None) -> int:
     """
-    Main entry point for the docs2md CLI.
+    Main entry point for the crawl2md CLI.
 
     Args:
         args: Command-line arguments. If None, uses sys.argv[1:].
@@ -200,7 +200,7 @@ def main(args: Optional[List[str]] = None) -> int:
             # Plain CLI mode requires start_url
             print(
                 "Error: Starting URL is required. "
-                "Provide via --start, DOCS2MD_START_URL, or config file.",
+                "Provide via --start, CRAWL2MD_START_URL, or config file.",
                 file=sys.stderr,
             )
             return 1

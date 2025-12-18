@@ -9,15 +9,15 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from docs2md.cli import main
-from docs2md.config import Config
-from docs2md.crawler import DocsCrawler
+from crawl2md.cli import main
+from crawl2md.config import Config
+from crawl2md.crawler import DocsCrawler
 
 
 def test_no_tui_mode_basic_crawl(tmp_path):
     """Test basic crawl in no-TUI mode completes successfully."""
     # Mock a simple successful crawl
-    with patch("docs2md.cli.DocsCrawler") as MockCrawler:
+    with patch("crawl2md.cli.DocsCrawler") as MockCrawler:
         mock_instance = Mock()
         mock_instance.crawl.return_value = (5, True)  # 5 pages, success
         mock_instance.pages_processed = 5
@@ -41,7 +41,7 @@ def test_no_tui_mode_basic_crawl(tmp_path):
 
 def test_no_tui_mode_no_pages(tmp_path):
     """Test no-TUI mode returns error when no pages processed."""
-    with patch("docs2md.cli.DocsCrawler") as MockCrawler:
+    with patch("crawl2md.cli.DocsCrawler") as MockCrawler:
         mock_instance = Mock()
         mock_instance.crawl.return_value = (0, True)
         mock_instance.pages_processed = 0
@@ -54,7 +54,7 @@ def test_no_tui_mode_no_pages(tmp_path):
 
 def test_no_tui_mode_start_url_failure(tmp_path):
     """Test no-TUI mode returns error when start URL fails."""
-    with patch("docs2md.cli.DocsCrawler") as MockCrawler:
+    with patch("crawl2md.cli.DocsCrawler") as MockCrawler:
         mock_instance = Mock()
         mock_instance.crawl.return_value = (0, False)  # Start URL failed
         mock_instance.pages_processed = 0
@@ -67,8 +67,8 @@ def test_no_tui_mode_start_url_failure(tmp_path):
 
 def test_tui_mode_basic_crawl(tmp_path):
     """Test basic crawl in TUI mode (default)."""
-    with patch("docs2md.cli.DocsCrawler") as MockCrawler, patch(
-        "docs2md.tui.run_tui"
+    with patch("crawl2md.cli.DocsCrawler") as MockCrawler, patch(
+        "crawl2md.tui.run_tui"
     ) as mock_tui:
         mock_instance = Mock()
         mock_instance.pages_processed = 5
@@ -99,8 +99,8 @@ def test_tui_mode_basic_crawl(tmp_path):
 
 def test_tui_mode_crawler_error(tmp_path):
     """Test TUI mode returns error when crawler crashes."""
-    with patch("docs2md.cli.DocsCrawler") as MockCrawler, patch(
-        "docs2md.tui.run_tui"
+    with patch("crawl2md.cli.DocsCrawler") as MockCrawler, patch(
+        "crawl2md.tui.run_tui"
     ) as mock_tui:
         mock_instance = Mock()
         mock_instance.pages_processed = 0
@@ -141,7 +141,7 @@ def test_dedupe_flag_integration(tmp_path):
 
 def test_no_tui_flag_integration():
     """Test --no-tui flag is properly parsed."""
-    from docs2md.cli import parse_args
+    from crawl2md.cli import parse_args
 
     # Without --no-tui, no_tui should be falsy (TUI is default)
     args = parse_args(["--start", "https://example.com"])

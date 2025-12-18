@@ -6,8 +6,8 @@ Validates that url_to_filepath properly sanitizes potentially dangerous paths.
 
 import pytest
 
-from docs2md.config import Config
-from docs2md.crawler import DocsCrawler
+from crawl2md.config import Config
+from crawl2md.crawler import DocsCrawler
 
 
 @pytest.fixture

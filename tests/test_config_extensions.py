@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from docs2md.config import Config, load_env_config, merge_configs, parse_bool_env
+from crawl2md.config import Config, load_env_config, merge_configs, parse_bool_env
 
 
 def test_config_new_fields_defaults():
@@ -65,44 +65,44 @@ def test_parse_bool_env():
 
 
 def test_load_env_config_no_tui(monkeypatch):
-    """Verify DOCS2MD_NO_TUI env var is loaded."""
-    monkeypatch.setenv("DOCS2MD_NO_TUI", "true")
+    """Verify CRAWL2MD_NO_TUI env var is loaded."""
+    monkeypatch.setenv("CRAWL2MD_NO_TUI", "true")
     config = load_env_config()
     assert config["no_tui"] is True
 
-    monkeypatch.setenv("DOCS2MD_NO_TUI", "false")
+    monkeypatch.setenv("CRAWL2MD_NO_TUI", "false")
     config = load_env_config()
     assert config["no_tui"] is False
 
 
 def test_load_env_config_dedupe(monkeypatch):
-    """Verify DOCS2MD_DEDUPE env var is loaded."""
-    monkeypatch.setenv("DOCS2MD_DEDUPE", "true")
+    """Verify CRAWL2MD_DEDUPE env var is loaded."""
+    monkeypatch.setenv("CRAWL2MD_DEDUPE", "true")
     config = load_env_config()
     assert config["dedupe"] is True
 
-    monkeypatch.setenv("DOCS2MD_DEDUPE", "false")
+    monkeypatch.setenv("CRAWL2MD_DEDUPE", "false")
     config = load_env_config()
     assert config["dedupe"] is False
 
 
 def test_load_env_config_exclude_patterns(monkeypatch):
-    """Verify DOCS2MD_EXCLUDE_PATTERNS env var is loaded."""
-    monkeypatch.setenv("DOCS2MD_EXCLUDE_PATTERNS", "*.php,/admin/*,*.aspx")
+    """Verify CRAWL2MD_EXCLUDE_PATTERNS env var is loaded."""
+    monkeypatch.setenv("CRAWL2MD_EXCLUDE_PATTERNS", "*.php,/admin/*,*.aspx")
     config = load_env_config()
     assert config["exclude_patterns"] == ["*.php", "/admin/*", "*.aspx"]
 
 
 def test_load_env_config_scroll_lines(monkeypatch):
-    """Verify DOCS2MD_SCROLL_LINES env var is loaded."""
-    monkeypatch.setenv("DOCS2MD_SCROLL_LINES", "5")
+    """Verify CRAWL2MD_SCROLL_LINES env var is loaded."""
+    monkeypatch.setenv("CRAWL2MD_SCROLL_LINES", "5")
     config = load_env_config()
     assert config["scroll_lines"] == 5
 
 
 def test_load_env_config_max_log_lines(monkeypatch):
-    """Verify DOCS2MD_MAX_LOG_LINES env var is loaded."""
-    monkeypatch.setenv("DOCS2MD_MAX_LOG_LINES", "1000")
+    """Verify CRAWL2MD_MAX_LOG_LINES env var is loaded."""
+    monkeypatch.setenv("CRAWL2MD_MAX_LOG_LINES", "1000")
     config = load_env_config()
     assert config["max_log_lines"] == 1000
 
@@ -183,13 +183,13 @@ def test_config_with_all_fields():
 
 def test_env_config_multiple_fields(monkeypatch):
     """Verify multiple env vars load correctly together."""
-    monkeypatch.setenv("DOCS2MD_START_URL", "https://test.com")
-    monkeypatch.setenv("DOCS2MD_NO_TUI", "1")
-    monkeypatch.setenv("DOCS2MD_DEDUPE", "1")
-    monkeypatch.setenv("DOCS2MD_EXCLUDE_PATTERNS", "*.php,*.asp")
-    monkeypatch.setenv("DOCS2MD_DELAY", "1.5")
-    monkeypatch.setenv("DOCS2MD_SCROLL_LINES", "10")
-    monkeypatch.setenv("DOCS2MD_MAX_LOG_LINES", "500")
+    monkeypatch.setenv("CRAWL2MD_START_URL", "https://test.com")
+    monkeypatch.setenv("CRAWL2MD_NO_TUI", "1")
+    monkeypatch.setenv("CRAWL2MD_DEDUPE", "1")
+    monkeypatch.setenv("CRAWL2MD_EXCLUDE_PATTERNS", "*.php,*.asp")
+    monkeypatch.setenv("CRAWL2MD_DELAY", "1.5")
+    monkeypatch.setenv("CRAWL2MD_SCROLL_LINES", "10")
+    monkeypatch.setenv("CRAWL2MD_MAX_LOG_LINES", "500")
 
     config = load_env_config()
 

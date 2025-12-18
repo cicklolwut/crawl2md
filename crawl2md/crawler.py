@@ -1,5 +1,5 @@
 """
-Web crawler and HTML-to-Markdown converter for docs2md.
+Web crawler and HTML-to-Markdown converter for crawl2md.
 
 Implements BFS crawling of documentation websites with:
 - Internal link detection and filtering

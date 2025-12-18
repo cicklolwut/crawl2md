@@ -1,10 +1,10 @@
-.\" docs2md man page
-.\" Generated for docs2md version 0.1.0
-.TH DOCS2MD 1 "December 2025" "docs2md 0.1.0" "User Commands"
+.\" crawl2md man page
+.\" Generated for crawl2md version 0.1.0
+.TH CRAWL2MD 1 "December 2025" "crawl2md 0.1.0" "User Commands"
 .SH NAME
-docs2md \- crawl documentation websites and convert to Markdown
+crawl2md \- crawl documentation websites and convert to Markdown
 .SH SYNOPSIS
-.B docs2md
+.B crawl2md
 .RB [ \-s | \-\-start
 .IR URL ]
 .RB [ \-b | \-\-base
@@ -33,7 +33,7 @@ docs2md \- crawl documentation websites and convert to Markdown
 .IR N ]
 .RB [ \-\-version ]
 .SH DESCRIPTION
-.B docs2md
+.B crawl2md
 is a command-line tool that crawls documentation websites, extracts the main
 content from each page, converts it to Markdown format, and saves the results
 to a local directory structure that mirrors the website's URL paths.
@@ -83,7 +83,7 @@ Disable YAML frontmatter in output files. When set, Markdown files contain
 only the converted content without any metadata header.
 .TP
 .BR \-\-user\-agent " " \fISTRING\fR
-Custom User-Agent header for HTTP requests. Default: \fBdocs2md/0.1.0
+Custom User-Agent header for HTTP requests. Default: \fBcrawl2md/0.1.0
 (Documentation Crawler)\fR
 .TP
 .BR \-v ", " \-\-verbose
@@ -92,7 +92,7 @@ URLs, queued links, and processing details.
 .TP
 .B \-\-no\-tui
 Disable TUI (curses interface), use plain terminal output instead. By default,
-docs2md launches with an interactive TUI showing crawl progress. Use this flag
+crawl2md launches with an interactive TUI showing crawl progress. Use this flag
 for plain output suitable for logging or non-interactive environments.
 .TP
 .B \-\-dedupe
@@ -111,7 +111,7 @@ unlimited. Default: \fB0\fR (unlimited)
 .B \-\-version
 Print the version number and exit.
 .SH CONFIGURATION
-.B docs2md
+.B crawl2md
 supports configuration through multiple sources with the following precedence
 (highest to lowest):
 .IP 1. 4
@@ -123,19 +123,19 @@ Configuration file
 .IP 4. 4
 Built-in defaults
 .SS Configuration File
-The configuration file is named \fBdocs2md.toml\fR and is searched in:
+The configuration file is named \fBcrawl2md.toml\fR and is searched in:
 .IP \(bu 4
 Current working directory
 .IP \(bu 4
-\fB$XDG_CONFIG_HOME/docs2md/docs2md.toml\fR
+\fB$XDG_CONFIG_HOME/crawl2md/crawl2md.toml\fR
 .IP \(bu 4
-\fB$HOME/.config/docs2md/docs2md.toml\fR
+\fB$HOME/.config/crawl2md/crawl2md.toml\fR
 .PP
 Example configuration file:
 .PP
 .RS
 .nf
-[docs2md]
+[crawl2md]
 start_url = "https://docs.example.com/"
 output = "my-docs"
 tags = ["docs", "reference"]
@@ -145,56 +145,56 @@ verbose = true
 .RE
 .SS Environment Variables
 .TP
-.B DOCS2MD_START_URL
+.B CRAWL2MD_START_URL
 Starting URL to crawl.
 .TP
-.B DOCS2MD_BASE_URL
+.B CRAWL2MD_BASE_URL
 Base URL to constrain crawling.
 .TP
-.B DOCS2MD_OUTPUT
+.B CRAWL2MD_OUTPUT
 Output directory.
 .TP
-.B DOCS2MD_TAGS
+.B CRAWL2MD_TAGS
 Comma-separated list of tags.
 .TP
-.B DOCS2MD_RESTRICT_PREFIX
+.B CRAWL2MD_RESTRICT_PREFIX
 URL path prefix restriction.
 .TP
-.B DOCS2MD_EXCLUDE_PATTERNS
+.B CRAWL2MD_EXCLUDE_PATTERNS
 Comma-separated list of URL exclusion patterns.
 .TP
-.B DOCS2MD_DELAY
+.B CRAWL2MD_DELAY
 Request delay in seconds.
 .TP
-.B DOCS2MD_MAX_PAGES
+.B CRAWL2MD_MAX_PAGES
 Maximum pages to process.
 .TP
-.B DOCS2MD_NO_FRONTMATTER
+.B CRAWL2MD_NO_FRONTMATTER
 Disable frontmatter (set to "1" or "true").
 .TP
-.B DOCS2MD_USER_AGENT
+.B CRAWL2MD_USER_AGENT
 Custom User-Agent string.
 .TP
-.B DOCS2MD_VERBOSE
+.B CRAWL2MD_VERBOSE
 Enable verbose mode (set to "1" or "true").
 .TP
-.B DOCS2MD_NO_TUI
+.B CRAWL2MD_NO_TUI
 Disable TUI (set to "1" or "true").
 .TP
-.B DOCS2MD_DEDUPE
+.B CRAWL2MD_DEDUPE
 Enable content deduplication (set to "1" or "true").
 .TP
-.B DOCS2MD_SCROLL_LINES
+.B CRAWL2MD_SCROLL_LINES
 Number of lines to scroll per keypress in TUI (0 = auto).
 .TP
-.B DOCS2MD_MAX_LOG_LINES
+.B CRAWL2MD_MAX_LOG_LINES
 Maximum log buffer size in TUI (0 = unlimited).
 .SH EXAMPLES
 Crawl an entire documentation site:
 .PP
 .RS
 .nf
-docs2md -s https://docs.example.com/
+crawl2md -s https://docs.example.com/
 .fi
 .RE
 .PP
@@ -202,7 +202,7 @@ Crawl only the tutorial section:
 .PP
 .RS
 .nf
-docs2md -s https://docs.example.com/tutorial/ -p /tutorial
+crawl2md -s https://docs.example.com/tutorial/ -p /tutorial
 .fi
 .RE
 .PP
@@ -210,7 +210,7 @@ Crawl with custom output directory and tags:
 .PP
 .RS
 .nf
-docs2md -s https://docs.example.com/ -o my-docs -t docs reference
+crawl2md -s https://docs.example.com/ -o my-docs -t docs reference
 .fi
 .RE
 .PP
@@ -218,7 +218,7 @@ Crawl with verbose output and slower delay:
 .PP
 .RS
 .nf
-docs2md -s https://docs.example.com/ -v -d 1.0
+crawl2md -s https://docs.example.com/ -v -d 1.0
 .fi
 .RE
 .PP
@@ -226,7 +226,7 @@ Crawl without frontmatter:
 .PP
 .RS
 .nf
-docs2md -s https://docs.example.com/ --no-frontmatter
+crawl2md -s https://docs.example.com/ --no-frontmatter
 .fi
 .RE
 .PP
@@ -234,7 +234,7 @@ Limit to first 10 pages (useful for testing):
 .PP
 .RS
 .nf
-docs2md -s https://docs.example.com/ -m 10 -v
+crawl2md -s https://docs.example.com/ -m 10 -v
 .fi
 .RE
 .SH OUTPUT FORMAT
@@ -279,10 +279,10 @@ Error occurred (no pages processed, configuration error, etc.).
 Interrupted by user (Ctrl+C).
 .SH FILES
 .TP
-.I docs2md.toml
+.I crawl2md.toml
 Configuration file (searched in current directory and XDG config paths).
 .SH TUI CONTROLS
-By default, \fBdocs2md\fR launches with an interactive curses-based TUI.
+By default, \fBcrawl2md\fR launches with an interactive curses-based TUI.
 Use \fB\-\-no\-tui\fR for plain terminal output.
 .SS Keyboard Controls
 .TP
@@ -330,6 +330,6 @@ overloading target servers. Please be considerate when crawling external sites.
 .BR wget (1),
 .BR pandoc (1)
 .SH AUTHORS
-docs2md contributors
+crawl2md contributors
 .SH BUGS
-Report bugs at: https://github.com/cicklolwut/docs2md/issues
+Report bugs at: https://github.com/cicklolwut/crawl2md/issues

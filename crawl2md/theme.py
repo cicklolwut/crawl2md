@@ -1,5 +1,5 @@
 """
-Theme and color handling for docs2md TUI.
+Theme and color handling for crawl2md TUI.
 
 Provides configurable color themes that can be loaded from TOML config.
 Defaults to 16-color palette to respect terminal themes (Solarized, Dracula, etc.).

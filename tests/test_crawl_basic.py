@@ -8,8 +8,8 @@ import pytest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from docs2md.config import Config
-from docs2md.crawler import DocsCrawler
+from crawl2md.config import Config
+from crawl2md.crawler import DocsCrawler
 
 
 # Test HTML fixture

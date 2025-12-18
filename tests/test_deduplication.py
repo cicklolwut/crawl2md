@@ -6,8 +6,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from docs2md.config import Config
-from docs2md.crawler import DocsCrawler
+from crawl2md.config import Config
+from crawl2md.crawler import DocsCrawler
 
 
 def test_body_hash_computation():

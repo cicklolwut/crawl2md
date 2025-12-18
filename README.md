@@ -1,8 +1,8 @@
-# docs2md
+# crawl2md
 
 Crawl documentation websites and convert them to Markdown files.
 
-`docs2md` is a command-line tool that:
+`crawl2md` is a command-line tool that:
 
 - Crawls documentation websites using breadth-first search
 - Extracts the main content from each page
@@ -43,37 +43,37 @@ sudo make man-install
 Crawl an entire documentation site:
 
 ```bash
-docs2md -s https://docs.example.com/
+crawl2md -s https://docs.example.com/
 ```
 
 Crawl only a specific section:
 
 ```bash
-docs2md -s https://docs.example.com/tutorial/ -p /tutorial
+crawl2md -s https://docs.example.com/tutorial/ -p /tutorial
 ```
 
 Crawl with custom output directory and tags:
 
 ```bash
-docs2md -s https://docs.example.com/ -o my-docs -t docs reference
+crawl2md -s https://docs.example.com/ -o my-docs -t docs reference
 ```
 
 Crawl with plain output (disables default TUI):
 
 ```bash
-docs2md -s https://docs.example.com/ --no-tui
+crawl2md -s https://docs.example.com/ --no-tui
 ```
 
 Crawl with deduplication to skip duplicate content:
 
 ```bash
-docs2md -s https://docs.example.com/ --dedupe
+crawl2md -s https://docs.example.com/ --dedupe
 ```
 
 ## Usage
 
 ```
-docs2md [options]
+crawl2md [options]
 
 Options:
   -s, --start URL           Starting URL to crawl (required)
@@ -196,7 +196,7 @@ q:quit  p:pause  c:center  u:url  m:menu  ↑/↓:scroll  h:help
 Skip saving duplicate content to avoid redundant files:
 
 ```bash
-docs2md -s https://docs.example.com/ --dedupe
+crawl2md -s https://docs.example.com/ --dedupe
 ```
 
 **How it works:**
@@ -216,15 +216,15 @@ Configuration can be provided via:
 
 1. **CLI arguments** (highest priority)
 2. **Environment variables**
-3. **Config file** (`docs2md.toml`)
+3. **Config file** (`crawl2md.toml`)
 4. **Built-in defaults** (lowest priority)
 
 ### Config File
 
-Create `docs2md.toml` in your working directory or `~/.config/docs2md/`:
+Create `crawl2md.toml` in your working directory or `~/.config/crawl2md/`:
 
 ```toml
-[docs2md]
+[crawl2md]
 start_url = "https://docs.example.com/"
 output = "my-docs"
 tags = ["docs", "reference"]
@@ -238,21 +238,21 @@ dedupe = true
 
 | Variable | Description |
 |----------|-------------|
-| `DOCS2MD_START_URL` | Starting URL |
-| `DOCS2MD_BASE_URL` | Base URL constraint |
-| `DOCS2MD_OUTPUT` | Output directory |
-| `DOCS2MD_TAGS` | Comma-separated tags |
-| `DOCS2MD_RESTRICT_PREFIX` | Path prefix filter |
-| `DOCS2MD_EXCLUDE_PATTERNS` | Comma-separated URL exclusion patterns |
-| `DOCS2MD_DELAY` | Request delay (seconds) |
-| `DOCS2MD_MAX_PAGES` | Max pages to process |
-| `DOCS2MD_NO_FRONTMATTER` | Disable frontmatter ("1" or "true") |
-| `DOCS2MD_USER_AGENT` | Custom User-Agent |
-| `DOCS2MD_VERBOSE` | Enable verbose mode ("1" or "true") |
-| `DOCS2MD_NO_TUI` | Disable TUI ("1" or "true") |
-| `DOCS2MD_DEDUPE` | Enable deduplication ("1" or "true") |
-| `DOCS2MD_SCROLL_LINES` | Lines to scroll per keypress in TUI |
-| `DOCS2MD_MAX_LOG_LINES` | Maximum log buffer size in TUI |
+| `CRAWL2MD_START_URL` | Starting URL |
+| `CRAWL2MD_BASE_URL` | Base URL constraint |
+| `CRAWL2MD_OUTPUT` | Output directory |
+| `CRAWL2MD_TAGS` | Comma-separated tags |
+| `CRAWL2MD_RESTRICT_PREFIX` | Path prefix filter |
+| `CRAWL2MD_EXCLUDE_PATTERNS` | Comma-separated URL exclusion patterns |
+| `CRAWL2MD_DELAY` | Request delay (seconds) |
+| `CRAWL2MD_MAX_PAGES` | Max pages to process |
+| `CRAWL2MD_NO_FRONTMATTER` | Disable frontmatter ("1" or "true") |
+| `CRAWL2MD_USER_AGENT` | Custom User-Agent |
+| `CRAWL2MD_VERBOSE` | Enable verbose mode ("1" or "true") |
+| `CRAWL2MD_NO_TUI` | Disable TUI ("1" or "true") |
+| `CRAWL2MD_DEDUPE` | Enable deduplication ("1" or "true") |
+| `CRAWL2MD_SCROLL_LINES` | Lines to scroll per keypress in TUI |
+| `CRAWL2MD_MAX_LOG_LINES` | Maximum log buffer size in TUI |
 
 ## Development
 

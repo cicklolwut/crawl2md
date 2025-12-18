@@ -1,5 +1,5 @@
 """
-Curses-based Terminal User Interface for docs2md crawler.
+Curses-based Terminal User Interface for crawl2md crawler.
 
 Provides real-time monitoring and control of documentation crawls through
 an interactive terminal interface with adaptive layout, pause/resume,
@@ -93,7 +93,7 @@ CONFIG_FORM_FIELDS: List[FormField] = [
     FormField("exclude_patterns", "Exclude Patterns", expandable=True, placeholder="ex: *.php,/admin/*", default_value=""),
     FormField("delay", "Delay (sec)", field_type="number", expandable=True, placeholder="default: 0.3", default_value="0.3"),
     FormField("max_pages", "Max Pages", field_type="number", expandable=True, placeholder="empty = unlimited", default_value=""),
-    FormField("user_agent", "User Agent", expandable=True, placeholder="default: docs2md/0.1.0", default_value=""),
+    FormField("user_agent", "User Agent", expandable=True, placeholder="default: crawl2md/0.1.0", default_value=""),
 ]
 
 
@@ -1186,7 +1186,7 @@ def draw_config_form(
         stdscr.erase()
 
         # Draw title
-        title = "docs2md Configuration"
+        title = "crawl2md Configuration"
         title_x = start_x + (form_width - len(title)) // 2
         try:
             stdscr.addstr(start_y, title_x, title, curses.A_BOLD)
@@ -3700,15 +3700,15 @@ def _update_config_delay(new_delay: float) -> None:
 
     # If no config exists, create one in current directory
     if config_path is None:
-        config_path = Path.cwd() / "docs2md.toml"
+        config_path = Path.cwd() / "crawl2md.toml"
 
     try:
         if config_path.exists():
             # Read existing config
             content = config_path.read_text()
 
-            # Check if [docs2md] section exists
-            if "[docs2md]" in content:
+            # Check if [crawl2md] section exists
+            if "[crawl2md]" in content:
                 # Check if delay already exists
                 import re
 
@@ -3722,18 +3722,18 @@ def _update_config_delay(new_delay: float) -> None:
                         flags=re.MULTILINE,
                     )
                 else:
-                    # Add delay to [docs2md] section
+                    # Add delay to [crawl2md] section
                     content = content.replace(
-                        "[docs2md]", f"[docs2md]\ndelay = {new_delay}"
+                        "[crawl2md]", f"[crawl2md]\ndelay = {new_delay}"
                     )
             else:
-                # Add entire [docs2md] section
-                content += f"\n[docs2md]\ndelay = {new_delay}\n"
+                # Add entire [crawl2md] section
+                content += f"\n[crawl2md]\ndelay = {new_delay}\n"
 
             config_path.write_text(content)
         else:
             # Create new config file
-            config_path.write_text(f"[docs2md]\ndelay = {new_delay}\n")
+            config_path.write_text(f"[crawl2md]\ndelay = {new_delay}\n")
 
     except Exception as e:
         print(f"Warning: Could not update config file: {e}")

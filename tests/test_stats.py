@@ -2,7 +2,7 @@
 
 import time
 
-from docs2md.crawler import CrawlStats
+from crawl2md.crawler import CrawlStats
 
 
 def test_crawl_stats_initialization():

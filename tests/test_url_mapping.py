@@ -7,8 +7,8 @@ Validates the url_to_filepath method correctly maps URLs to output paths.
 import pytest
 from pathlib import Path
 
-from docs2md.config import Config
-from docs2md.crawler import DocsCrawler
+from crawl2md.config import Config
+from crawl2md.crawler import DocsCrawler
 
 
 @pytest.fixture
