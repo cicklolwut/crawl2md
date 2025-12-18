@@ -15,6 +15,8 @@ docs2md \- crawl documentation websites and convert to Markdown
 .IR TAG ...]
 .RB [ \-p | \-\-restrict\-prefix
 .IR PREFIX ]
+.RB [ \-e | \-\-exclude\-patterns
+.IR PATTERN ...]
 .RB [ \-d | \-\-delay
 .IR SECONDS ]
 .RB [ \-m | \-\-max\-pages
@@ -25,6 +27,10 @@ docs2md \- crawl documentation websites and convert to Markdown
 .RB [ \-v | \-\-verbose ]
 .RB [ \-\-no\-tui ]
 .RB [ \-\-dedupe ]
+.RB [ \-\-scroll\-lines
+.IR N ]
+.RB [ \-\-max\-log\-lines
+.IR N ]
 .RB [ \-\-version ]
 .SH DESCRIPTION
 .B docs2md
@@ -60,6 +66,10 @@ Restrict crawling to URLs whose path starts with this prefix. For example,
 \fB\-p /tutorial\fR will only crawl pages under the /tutorial path. The prefix
 is normalized to start with a forward slash.
 .TP
+.BR \-e ", " \-\-exclude\-patterns " " \fIPATTERN\fR " [" \fIPATTERN\fR "...]"
+Exclude URLs matching these patterns. Supports wildcards: \fB*.php\fR,
+\fB/admin/*\fR, etc. Multiple patterns can be specified.
+.TP
 .BR \-d ", " \-\-delay " " \fISECONDS\fR
 Delay between HTTP requests in seconds. Use this to be respectful to the
 target server and avoid rate limiting. Default: \fB0.3\fR
@@ -89,6 +99,14 @@ for plain output suitable for logging or non-interactive environments.
 Enable content deduplication to skip pages with identical markdown body content.
 Frontmatter (YAML metadata) is ignored when comparing pages, since timestamps
 and other metadata vary even for identical content.
+.TP
+.BR \-\-scroll\-lines " " \fIN\fR
+Number of lines to scroll per keypress in TUI mode. Set to 0 for automatic
+(half-page) scrolling. Default: \fB0\fR (auto)
+.TP
+.BR \-\-max\-log\-lines " " \fIN\fR
+Maximum number of log entries to keep in TUI mode buffer. Set to 0 for
+unlimited. Default: \fB0\fR (unlimited)
 .TP
 .B \-\-version
 Print the version number and exit.
@@ -141,6 +159,9 @@ Comma-separated list of tags.
 .TP
 .B DOCS2MD_RESTRICT_PREFIX
 URL path prefix restriction.
+.TP
+.B DOCS2MD_EXCLUDE_PATTERNS
+Comma-separated list of URL exclusion patterns.
 .TP
 .B DOCS2MD_DELAY
 Request delay in seconds.
@@ -260,6 +281,43 @@ Interrupted by user (Ctrl+C).
 .TP
 .I docs2md.toml
 Configuration file (searched in current directory and XDG config paths).
+.SH TUI CONTROLS
+By default, \fBdocs2md\fR launches with an interactive curses-based TUI.
+Use \fB\-\-no\-tui\fR for plain terminal output.
+.SS Keyboard Controls
+.TP
+.B q
+Quit the TUI and stop the crawl.
+.TP
+.B p
+Pause or resume the crawl.
+.TP
+.B h
+Toggle the help overlay showing all controls.
+.TP
+.B m
+Open the mid-crawl configuration menu.
+.TP
+.B c
+Re-center the queue view on the current item.
+.TP
+.B u
+Toggle between path-only and full URL display.
+.TP
+.B \(ua / \(da
+Scroll the log window up/down by one line.
+.TP
+.B PgUp / PgDn
+Scroll the log window up/down by half page.
+.TP
+.B Home / End
+Jump to the oldest/newest log entries.
+.TP
+.B Esc
+Close the help overlay or config menu.
+.SS Mouse Support
+.PP
+The scroll wheel can be used to scroll the log window.
 .SH NOTES
 This tool is designed for static HTML documentation sites. JavaScript-heavy
 sites that require client-side rendering may not work correctly, as the tool
@@ -274,4 +332,4 @@ overloading target servers. Please be considerate when crawling external sites.
 .SH AUTHORS
 docs2md contributors
 .SH BUGS
-Report bugs at: https://github.com/example/docs2md/issues
+Report bugs at: https://github.com/cicklolwut/docs2md/issues

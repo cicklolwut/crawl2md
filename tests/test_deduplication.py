@@ -221,12 +221,12 @@ def test_dedupe_with_frontmatter(tmp_path):
         assert crawler.stats.duplicates_skipped == 1
 
 
-def test_dedupe_scope_body():
-    """Verify dedupe_scope=body is supported."""
+def test_dedupe_with_dedupe_enabled():
+    """Verify deduplication works when dedupe=True."""
     config = Config(
-        start_url="https://example.com", dedupe=True, dedupe_scope="body"
+        start_url="https://example.com", dedupe=True
     )
-    assert config.dedupe_scope == "body"
+    assert config.dedupe is True
 
     crawler = DocsCrawler(config)
-    assert crawler.config.dedupe_scope == "body"
+    assert crawler.config.dedupe is True

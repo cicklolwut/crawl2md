@@ -48,8 +48,8 @@ dev = [
 docs2md = "docs2md.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/example/docs2md"
-Repository = "https://github.com/example/docs2md"
+Homepage = "https://github.com/cicklolwut/docs2md"
+Repository = "https://github.com/cicklolwut/docs2md"
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -3564,12 +3564,14 @@ def _render_help_line(stdscr: "curses.window", y: int, width: int) -> None:
     """
     Render the help line with keyboard controls.
 
+    Note: This function is currently unused. The main TUI loop renders help inline.
+
     Args:
         stdscr: Curses window
         y: Y position
         width: Terminal width
     """
-    help_text = "q:quit  p:pause  +:faster  -:slower  ↑↓:scroll"
+    help_text = "q:quit  p:pause  c:center  u:url  m:menu  ↑/↓:scroll  h:help"
 
     if len(help_text) > width:
         help_text = help_text[: width - 3] + "..."

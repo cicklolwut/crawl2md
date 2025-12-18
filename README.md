@@ -58,10 +58,10 @@ Crawl with custom output directory and tags:
 docs2md -s https://docs.example.com/ -o my-docs -t docs reference
 ```
 
-Crawl with interactive TUI for real-time monitoring:
+Crawl with plain output (disables default TUI):
 
 ```bash
-docs2md -s https://docs.example.com/ --ui curses
+docs2md -s https://docs.example.com/ --no-tui
 ```
 
 Crawl with deduplication to skip duplicate content:
@@ -81,14 +81,16 @@ Options:
   -o, --output DIR          Output directory (default: docs-md)
   -t, --tags TAG [TAG ...]  Tags for YAML frontmatter
   -p, --restrict-prefix PREFIX  Only crawl paths starting with PREFIX
+  -e, --exclude-patterns PATTERN [...]  Exclude URLs matching patterns
   -d, --delay SECONDS       Delay between requests (default: 0.3)
   -m, --max-pages N         Maximum pages to process
   --no-frontmatter          Disable YAML frontmatter
   --user-agent STRING       Custom User-Agent header
   -v, --verbose             Enable verbose logging
-  --ui {plain,curses}       UI mode (default: plain)
+  --no-tui                  Disable TUI, use plain output (TUI is default)
   --dedupe                  Enable content deduplication
-  --dedupe-scope {body}     Deduplication scope (default: body)
+  --scroll-lines N          Lines to scroll per keypress in TUI (default: auto)
+  --max-log-lines N         Maximum log buffer size in TUI (default: unlimited)
   --version                 Show version and exit
 ```
 
@@ -125,12 +127,7 @@ Use `--no-frontmatter` to disable this.
 ## Interactive TUI Mode
 
 The curses-based TUI provides real-time monitoring and control for long-running crawls.
-
-### Launching TUI Mode
-
-```bash
-docs2md -s https://docs.example.com/ --ui curses
-```
+TUI mode is enabled by default; use `--no-tui` for plain output.
 
 ### TUI Features
 
@@ -144,12 +141,19 @@ docs2md -s https://docs.example.com/ --ui curses
 
 | Key | Action | Description |
 |-----|--------|-------------|
-| `q` | Quit | Stop crawl and exit (prompts to save speed changes) |
+| `q` | Quit | Stop crawl and exit |
 | `p` | Pause/Resume | Pause or resume the crawl |
-| `+` | Speed Up | Decrease delay between requests (faster) |
-| `-` | Slow Down | Increase delay between requests (slower) |
-| `↑` | Scroll Up | Scroll log window up |
-| `↓` | Scroll Down | Scroll log window down |
+| `h` | Help | Toggle help overlay with all controls |
+| `m` | Menu | Open mid-crawl configuration menu |
+| `c` | Center | Re-center queue view on current item |
+| `u` | URL Toggle | Switch between path-only and full URL display |
+| `↑/↓` | Scroll | Scroll log window up/down by one line |
+| `PgUp/PgDn` | Page Scroll | Scroll log window by half page |
+| `Home/End` | Jump | Jump to oldest/newest logs |
+| `Esc` | Close | Close help overlay or config menu |
+
+**Mouse Support:**
+- Scroll wheel to scroll log window
 
 **Adaptive Layout:**
 - Works on terminals as small as 1 line (graceful degradation)
@@ -162,15 +166,6 @@ docs2md -s https://docs.example.com/ --ui curses
 - Crawler errors displayed in overlay panel
 - Clean exit with 'q' even in error state
 
-**Speed Persistence:**
-When you exit the TUI with 'q', if you changed the crawl speed using +/-, you'll be prompted:
-```
-Delay changed from 0.3s to 0.5s during session.
-Save new delay to config? [y/N]:
-```
-
-Answer 'y' to save the new delay to your config file for future runs.
-
 ### TUI Screenshot
 
 ```
@@ -181,7 +176,7 @@ Fetching: https://example.com/docs/setup
   Queued: https://example.com/docs/install
 Fetching: https://example.com/docs/install
   DUPLICATE body: https://example.com/docs/install → same as docs-md/setup.md
-q:quit  p:pause  +:faster  -:slower  ↑↓:scroll
+q:quit  p:pause  c:center  u:url  m:menu  ↑/↓:scroll  h:help
 ```
 
 ### Troubleshooting TUI
@@ -215,9 +210,6 @@ docs2md -s https://docs.example.com/ --dedupe
 - Sites with "print" versions of pages
 - Multi-language sites with untranslated pages
 
-**Deduplication scope:**
-- `--dedupe-scope body` (default): Only markdown body (recommended)
-
 ## Configuration
 
 Configuration can be provided via:
@@ -238,9 +230,8 @@ output = "my-docs"
 tags = ["docs", "reference"]
 delay = 0.5
 verbose = true
-ui_mode = "curses"
+no_tui = false
 dedupe = true
-dedupe_scope = "body"
 ```
 
 ### Environment Variables
@@ -252,14 +243,16 @@ dedupe_scope = "body"
 | `DOCS2MD_OUTPUT` | Output directory |
 | `DOCS2MD_TAGS` | Comma-separated tags |
 | `DOCS2MD_RESTRICT_PREFIX` | Path prefix filter |
+| `DOCS2MD_EXCLUDE_PATTERNS` | Comma-separated URL exclusion patterns |
 | `DOCS2MD_DELAY` | Request delay (seconds) |
 | `DOCS2MD_MAX_PAGES` | Max pages to process |
 | `DOCS2MD_NO_FRONTMATTER` | Disable frontmatter ("1" or "true") |
 | `DOCS2MD_USER_AGENT` | Custom User-Agent |
 | `DOCS2MD_VERBOSE` | Enable verbose mode ("1" or "true") |
-| `DOCS2MD_UI_MODE` | UI mode ("plain" or "curses") |
+| `DOCS2MD_NO_TUI` | Disable TUI ("1" or "true") |
 | `DOCS2MD_DEDUPE` | Enable deduplication ("1" or "true") |
-| `DOCS2MD_DEDUPE_SCOPE` | Deduplication scope ("body") |
+| `DOCS2MD_SCROLL_LINES` | Lines to scroll per keypress in TUI |
+| `DOCS2MD_MAX_LOG_LINES` | Maximum log buffer size in TUI |
 
 ## Development
 

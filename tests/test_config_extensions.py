@@ -1,4 +1,4 @@
-"""Unit tests for config extensions (ui_mode, dedupe, dedupe_scope)."""
+"""Unit tests for config extensions (no_tui, dedupe, exclude_patterns, etc.)."""
 
 import os
 
@@ -8,20 +8,22 @@ from docs2md.config import Config, load_env_config, merge_configs, parse_bool_en
 
 
 def test_config_new_fields_defaults():
-    """Verify ui_mode, dedupe, dedupe_scope default values."""
+    """Verify no_tui, dedupe default values."""
     config = Config()
-    assert config.ui_mode == "plain"
+    assert config.no_tui is False
     assert config.dedupe is False
-    assert config.dedupe_scope == "body"
+    assert config.exclude_patterns == []
+    assert config.scroll_lines == 0
+    assert config.max_log_lines == 0
 
 
-def test_config_ui_mode_values():
-    """Verify ui_mode accepts valid values."""
-    config = Config(ui_mode="plain")
-    assert config.ui_mode == "plain"
+def test_config_no_tui_values():
+    """Verify no_tui accepts boolean values."""
+    config = Config(no_tui=False)
+    assert config.no_tui is False
 
-    config = Config(ui_mode="curses")
-    assert config.ui_mode == "curses"
+    config = Config(no_tui=True)
+    assert config.no_tui is True
 
 
 def test_config_dedupe_values():
@@ -33,10 +35,13 @@ def test_config_dedupe_values():
     assert config.dedupe is True
 
 
-def test_config_dedupe_scope_values():
-    """Verify dedupe_scope accepts valid values."""
-    config = Config(dedupe_scope="body")
-    assert config.dedupe_scope == "body"
+def test_config_exclude_patterns_values():
+    """Verify exclude_patterns accepts list values."""
+    config = Config(exclude_patterns=["*.php", "/admin/*"])
+    assert config.exclude_patterns == ["*.php", "/admin/*"]
+
+    config = Config(exclude_patterns=[])
+    assert config.exclude_patterns == []
 
 
 def test_parse_bool_env():
@@ -59,11 +64,15 @@ def test_parse_bool_env():
     assert parse_bool_env("random") is False
 
 
-def test_load_env_config_ui_mode(monkeypatch):
-    """Verify DOCS2MD_UI_MODE env var is loaded."""
-    monkeypatch.setenv("DOCS2MD_UI_MODE", "curses")
+def test_load_env_config_no_tui(monkeypatch):
+    """Verify DOCS2MD_NO_TUI env var is loaded."""
+    monkeypatch.setenv("DOCS2MD_NO_TUI", "true")
     config = load_env_config()
-    assert config["ui_mode"] == "curses"
+    assert config["no_tui"] is True
+
+    monkeypatch.setenv("DOCS2MD_NO_TUI", "false")
+    config = load_env_config()
+    assert config["no_tui"] is False
 
 
 def test_load_env_config_dedupe(monkeypatch):
@@ -77,40 +86,62 @@ def test_load_env_config_dedupe(monkeypatch):
     assert config["dedupe"] is False
 
 
-def test_load_env_config_dedupe_scope(monkeypatch):
-    """Verify DOCS2MD_DEDUPE_SCOPE env var is loaded."""
-    monkeypatch.setenv("DOCS2MD_DEDUPE_SCOPE", "body")
+def test_load_env_config_exclude_patterns(monkeypatch):
+    """Verify DOCS2MD_EXCLUDE_PATTERNS env var is loaded."""
+    monkeypatch.setenv("DOCS2MD_EXCLUDE_PATTERNS", "*.php,/admin/*,*.aspx")
     config = load_env_config()
-    assert config["dedupe_scope"] == "body"
+    assert config["exclude_patterns"] == ["*.php", "/admin/*", "*.aspx"]
+
+
+def test_load_env_config_scroll_lines(monkeypatch):
+    """Verify DOCS2MD_SCROLL_LINES env var is loaded."""
+    monkeypatch.setenv("DOCS2MD_SCROLL_LINES", "5")
+    config = load_env_config()
+    assert config["scroll_lines"] == 5
+
+
+def test_load_env_config_max_log_lines(monkeypatch):
+    """Verify DOCS2MD_MAX_LOG_LINES env var is loaded."""
+    monkeypatch.setenv("DOCS2MD_MAX_LOG_LINES", "1000")
+    config = load_env_config()
+    assert config["max_log_lines"] == 1000
 
 
 def test_merge_configs_precedence():
     """Verify CLI args override env vars override config file."""
-    file_config = {"ui_mode": "plain", "dedupe": False, "dedupe_scope": "body"}
-    env_config = {"ui_mode": "curses", "dedupe": True}
+    file_config = {"no_tui": False, "dedupe": False, "delay": 0.5}
+    env_config = {"no_tui": True, "dedupe": True}
     cli_config = {"dedupe": False}
 
     config = merge_configs(file_config, env_config, cli_config)
 
     # CLI wins for dedupe
     assert config.dedupe is False
-    # Env wins for ui_mode (no CLI override)
-    assert config.ui_mode == "curses"
-    # File wins for dedupe_scope (no env or CLI override)
-    assert config.dedupe_scope == "body"
+    # Env wins for no_tui (no CLI override)
+    assert config.no_tui is True
+    # File wins for delay (no env or CLI override)
+    assert config.delay == 0.5
 
 
 def test_merge_configs_all_new_fields():
     """Verify all new fields can be set via merge."""
     file_config = {}
     env_config = {}
-    cli_config = {"ui_mode": "curses", "dedupe": True, "dedupe_scope": "body"}
+    cli_config = {
+        "no_tui": True,
+        "dedupe": True,
+        "exclude_patterns": ["*.php"],
+        "scroll_lines": 10,
+        "max_log_lines": 500,
+    }
 
     config = merge_configs(file_config, env_config, cli_config)
 
-    assert config.ui_mode == "curses"
+    assert config.no_tui is True
     assert config.dedupe is True
-    assert config.dedupe_scope == "body"
+    assert config.exclude_patterns == ["*.php"]
+    assert config.scroll_lines == 10
+    assert config.max_log_lines == 500
 
 
 def test_config_with_all_fields():
@@ -121,14 +152,16 @@ def test_config_with_all_fields():
         output="test-output",
         tags=["tag1", "tag2"],
         restrict_prefix="/docs",
+        exclude_patterns=["*.php", "/admin/*"],
         delay=0.5,
         max_pages=100,
         no_frontmatter=True,
         user_agent="test-agent",
         verbose=True,
-        ui_mode="curses",
+        no_tui=True,
         dedupe=True,
-        dedupe_scope="body",
+        scroll_lines=5,
+        max_log_lines=1000,
     )
 
     assert config.start_url == "https://example.com"
@@ -136,28 +169,34 @@ def test_config_with_all_fields():
     assert config.output == "test-output"
     assert config.tags == ["tag1", "tag2"]
     assert config.restrict_prefix == "/docs"
+    assert config.exclude_patterns == ["*.php", "/admin/*"]
     assert config.delay == 0.5
     assert config.max_pages == 100
     assert config.no_frontmatter is True
     assert config.user_agent == "test-agent"
     assert config.verbose is True
-    assert config.ui_mode == "curses"
+    assert config.no_tui is True
     assert config.dedupe is True
-    assert config.dedupe_scope == "body"
+    assert config.scroll_lines == 5
+    assert config.max_log_lines == 1000
 
 
 def test_env_config_multiple_fields(monkeypatch):
     """Verify multiple env vars load correctly together."""
     monkeypatch.setenv("DOCS2MD_START_URL", "https://test.com")
-    monkeypatch.setenv("DOCS2MD_UI_MODE", "curses")
+    monkeypatch.setenv("DOCS2MD_NO_TUI", "1")
     monkeypatch.setenv("DOCS2MD_DEDUPE", "1")
-    monkeypatch.setenv("DOCS2MD_DEDUPE_SCOPE", "body")
+    monkeypatch.setenv("DOCS2MD_EXCLUDE_PATTERNS", "*.php,*.asp")
     monkeypatch.setenv("DOCS2MD_DELAY", "1.5")
+    monkeypatch.setenv("DOCS2MD_SCROLL_LINES", "10")
+    monkeypatch.setenv("DOCS2MD_MAX_LOG_LINES", "500")
 
     config = load_env_config()
 
     assert config["start_url"] == "https://test.com"
-    assert config["ui_mode"] == "curses"
+    assert config["no_tui"] is True
     assert config["dedupe"] is True
-    assert config["dedupe_scope"] == "body"
+    assert config["exclude_patterns"] == ["*.php", "*.asp"]
     assert config["delay"] == 1.5
+    assert config["scroll_lines"] == 10
+    assert config["max_log_lines"] == 500
